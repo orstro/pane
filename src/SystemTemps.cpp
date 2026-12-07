@@ -8,8 +8,12 @@
 #endif
 #include <windows.h>
 
+#include <pdh.h>
+#include <pdhmsg.h>
+
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cctype>
 #include <mutex>
@@ -123,46 +127,115 @@ std::string runHidden(const std::string& command) {
     return output;
 }
 
-std::string queryCpu() {
+// Fast CPU sampler backed by the PDH counter API (no child processes). It
+// reports the hottest valid thermal zone, since some zones are dummies.
+class CpuSampler {
+public:
+    CpuSampler() {
+        if (PdhOpenQueryA(nullptr, 0, &query_) != ERROR_SUCCESS) {
+            query_ = nullptr;
+            return;
+        }
+        if (PdhAddEnglishCounterA(query_, "\\Thermal Zone Information(*)\\Temperature", 0,
+                                  &counter_) != ERROR_SUCCESS) {
+            PdhCloseQuery(query_);
+            query_ = nullptr;
+        }
+    }
+
+    ~CpuSampler() {
+        if (query_ != nullptr) {
+            PdhCloseQuery(query_);
+        }
+    }
+
+    CpuSampler(const CpuSampler&) = delete;
+    CpuSampler& operator=(const CpuSampler&) = delete;
+
+    bool valid() const { return query_ != nullptr; }
+
+    std::string read() {
+        if (query_ == nullptr) {
+            return {};
+        }
+        if (PdhCollectQueryData(query_) != ERROR_SUCCESS) {
+            return {};
+        }
+
+        DWORD size = 0;
+        DWORD count = 0;
+        PDH_STATUS status = PdhGetFormattedCounterArrayA(counter_, PDH_FMT_DOUBLE, &size, &count,
+                                                         nullptr);
+        if (static_cast<DWORD>(status) != PDH_MORE_DATA || size == 0) {
+            return {};
+        }
+        buffer_.resize(size);
+        auto* items = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_A*>(buffer_.data());
+        status = PdhGetFormattedCounterArrayA(counter_, PDH_FMT_DOUBLE, &size, &count, items);
+        if (status != ERROR_SUCCESS || count == 0) {
+            return {};
+        }
+
+        double hottest = 0.0;
+        for (DWORD i = 0; i < count; ++i) {
+            if (items[i].FmtValue.CStatus != ERROR_SUCCESS) {
+                continue;
+            }
+            const double value = items[i].FmtValue.doubleValue;
+            if (value > 250.0 && value < 400.0 && value > hottest) {
+                hottest = value;
+            }
+        }
+        if (hottest <= 0.0) {
+            return {};
+        }
+        return std::to_string(static_cast<int>(std::lround(hottest - 273.15)));
+    }
+
+private:
+    PDH_HQUERY query_ = nullptr;
+    PDH_HCOUNTER counter_ = nullptr;
+    std::vector<unsigned char> buffer_;
+};
+
+// Slow fallback used only if the PDH counter is unavailable.
+std::string queryCpuFallback() {
     const std::string command =
         "powershell.exe -NoProfile -NonInteractive -Command "
-        "\"$v=$null;"
-        "try{$c=Get-Counter -Counter '\\Thermal Zone Information(*)\\Temperature' "
-        "-ErrorAction Stop;"
-        "$v=@($c.CounterSamples|Where-Object{$_.CookedValue -gt 250 -and "
-        "$_.CookedValue -lt 400}|Select-Object -ExpandProperty CookedValue)}catch{};"
-        "if($v){[math]::Round((($v|Measure-Object -Maximum).Maximum)-273.15)}"
-        "else{$t=(Get-CimInstance -Namespace 'root/wmi' -ClassName "
+        "\"$t=(Get-CimInstance -Namespace 'root/wmi' -ClassName "
         "MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue|"
         "Select-Object -ExpandProperty CurrentTemperature);"
-        "if($t){[math]::Round((($t|Measure-Object -Maximum).Maximum/10)-273.15)}}\"";
+        "if($t){[math]::Round((($t|Measure-Object -Maximum).Maximum/10)-273.15)}\"";
     return parseTemperature(runHidden(command));
 }
 
 std::string queryGpu() {
-    std::vector<std::string> commands;
+    std::string commands[3];
 
     char systemDir[MAX_PATH] = {};
     const UINT systemLen = GetSystemDirectoryA(systemDir, MAX_PATH);
     if (systemLen > 0 && systemLen < MAX_PATH) {
-        commands.push_back("\"" + std::string(systemDir) +
-                           "\\nvidia-smi.exe\" --query-gpu=temperature.gpu "
-                           "--format=csv,noheader,nounits");
+        commands[0] = "\"" + std::string(systemDir) +
+                      "\\nvidia-smi.exe\" --query-gpu=temperature.gpu "
+                      "--format=csv,noheader,nounits";
     }
 
     char programFiles[MAX_PATH] = {};
     const DWORD programLen =
         GetEnvironmentVariableA("ProgramFiles", programFiles, MAX_PATH);
     if (programLen > 0 && programLen < MAX_PATH) {
-        commands.push_back("\"" + std::string(programFiles) +
-                           "\\NVIDIA Corporation\\NVSMI\\nvidia-smi.exe\" "
-                           "--query-gpu=temperature.gpu --format=csv,noheader,nounits");
+        commands[1] = "\"" + std::string(programFiles) +
+                      "\\NVIDIA Corporation\\NVSMI\\nvidia-smi.exe\" "
+                      "--query-gpu=temperature.gpu --format=csv,noheader,nounits";
     }
 
-    commands.push_back(
-        "nvidia-smi.exe --query-gpu=temperature.gpu --format=csv,noheader,nounits");
+    commands[2] =
+        "nvidia-smi.exe --query-gpu=temperature.gpu --format=csv,noheader,nounits";
 
     for (const std::string& command : commands) {
+        if (command.empty()) {
+            continue;
+        }
         const std::string value = parseTemperature(runHidden(command));
         if (!value.empty()) {
             return value;
@@ -186,7 +259,7 @@ SystemTemps::~SystemTemps() {
     state_->cv.notify_all();
     if (thread_.joinable()) {
         // Detach rather than join so quitting is never blocked by a slow
-        // WMI/PowerShell query. The shared state keeps the worker safe.
+        // probe. The shared state keeps the worker safe.
         thread_.detach();
     }
 }
@@ -196,22 +269,37 @@ std::string SystemTemps::status() const {
     return state_->status;
 }
 
-std::string SystemTemps::queryOnce() {
-    const std::string cpu = queryCpu();
-    const std::string gpu = queryGpu();
-    return "CPU " + (cpu.empty() ? std::string("--") : cpu) + "C  GPU " +
-           (gpu.empty() ? std::string("--") : gpu) + "C";
-}
-
 void SystemTemps::worker(std::shared_ptr<State> state) {
+    CpuSampler cpuSampler;
+    std::string lastCpu;
+    std::string lastGpu;
+    unsigned long iteration = 0;
+
     for (;;) {
-        const std::string result = queryOnce();
+        std::string cpu = cpuSampler.read();
+        if (cpu.empty() && !cpuSampler.valid() && (iteration % 10 == 0)) {
+            cpu = queryCpuFallback();
+        }
+        if (!cpu.empty()) {
+            lastCpu = cpu;
+        }
+
+        const std::string gpu = queryGpu();
+        if (!gpu.empty()) {
+            lastGpu = gpu;
+        }
+
+        const std::string result =
+            "CPU " + (lastCpu.empty() ? std::string("--") : lastCpu) + "C  GPU " +
+            (lastGpu.empty() ? std::string("--") : lastGpu) + "C";
         {
             std::lock_guard<std::mutex> lock(state->mutex);
             state->status = result;
         }
+
+        ++iteration;
         std::unique_lock<std::mutex> lock(state->waitMutex);
-        if (state->cv.wait_for(lock, std::chrono::seconds(5),
+        if (state->cv.wait_for(lock, std::chrono::milliseconds(1000),
                                [&state] { return state->stop.load(); })) {
             break;
         }

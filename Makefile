@@ -1,7 +1,7 @@
 CXX = x86_64-w64-mingw32-g++
 CXXFLAGS = -std=c++20 -Wall -Wextra -Wpedantic -O2 -pthread -Iinclude
 LDFLAGS = -static -static-libgcc -static-libstdc++ -pthread
-LIBS = -liphlpapi -lws2_32 -luser32 -lshell32
+LIBS = -liphlpapi -lws2_32 -luser32 -lshell32 -lpdh
 
 TARGET = pane.exe
 SRCS = src/main.cpp src/TerminalSession.cpp src/InputDecoder.cpp src/GapBuffer.cpp src/SyntaxHighlighter.cpp src/NetworkInfo.cpp src/ScreenRenderer.cpp src/FileIO.cpp src/Clipboard.cpp src/WebSearch.cpp src/SystemTemps.cpp

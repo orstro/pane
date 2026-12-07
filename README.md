@@ -39,7 +39,7 @@ pane separates platform-specific Windows console handling from core text manipul
 10. **`WebSearch` (Search in Browser)** *(Implemented)*
     - `F10` prompts for a query (prefilled from the selection), percent-encodes it, and opens the system default browser via `ShellExecute` — handy for looking things up without leaving the terminal.
 11. **`SystemTemps` (Hardware Temperatures)** *(Implemented)*
-    - A background thread samples CPU temperature from the hottest valid Windows thermal-zone counter (falling back to `MSAcpi_ThermalZoneTemperature`) and GPU temperature via `nvidia-smi` (located in System32, the NVIDIA install directory, or `PATH`), then shows `CPU nC  GPU nC` in the status bar. Sampling never blocks typing or quitting.
+    - A background thread refreshes once per second: CPU comes from the PDH thermal-zone counter (hottest valid zone, no child process) with a WMI fallback, and GPU from `nvidia-smi` (located in System32, the NVIDIA install directory, or `PATH`). Shows `CPU nC  GPU nC` in the status bar and never blocks typing or quitting.
 
 ---
 
