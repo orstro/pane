@@ -2,7 +2,7 @@
 
 A minimalist, zero-dependency terminal text editor for Windows built in modern C++20.
 
-> **Project Status:** **Milestones 1–6 complete** — Raw VT escape sequences become typed key events, text lives in a gap buffer, files open/edit/save (`Ctrl+S` / `Ctrl+Q`), C++ is syntax-highlighted with ANSI RGB colors, and the editor has a diff-based flicker-free renderer, a scrolling viewport with page keys, search with match highlighting (`Ctrl+F`, `F3` / `Shift+F3`), undo/redo (`Ctrl+Z` / `Ctrl+Y`), selection with clipboard copy/cut/paste, go-to-line (`Ctrl+G`), web search in the default browser (`F10`), atomic saves that preserve CRLF/LF/CR line endings, and a live status bar with elapsed coding time and the local IPv4 address.
+> **Project Status:** **Milestones 1–7 complete** — Raw VT escape sequences become typed key events, text lives in a gap buffer, files open/edit/save (`Ctrl+S` / `Ctrl+Q`), C++ is syntax-highlighted with ANSI RGB colors, and the editor has a diff-based flicker-free renderer, a scrolling viewport with page keys, search with match highlighting (`Ctrl+F`, `F3` / `Shift+F3`), undo/redo (`Ctrl+Z` / `Ctrl+Y`), selection with clipboard copy/cut/paste, go-to-line (`Ctrl+G`), web search in the default browser (`F10`), atomic saves that preserve CRLF/LF/CR line endings, and a live status bar with CPU/GPU temperatures, elapsed coding time, and the local IPv4 address.
 
 ---
 
@@ -38,6 +38,8 @@ pane separates platform-specific Windows console handling from core text manipul
    - Selection-aware copy/cut/paste through the Win32 clipboard (`CF_UNICODETEXT`, with an ANSI fallback), UTF-8 in both directions.
 10. **`WebSearch` (Search in Browser)** *(Implemented)*
     - `F10` prompts for a query (prefilled from the selection), percent-encodes it, and opens the system default browser via `ShellExecute` — handy for looking things up without leaving the terminal.
+11. **`SystemTemps` (Hardware Temperatures)** *(Implemented)*
+    - A background thread samples CPU temperature (Windows thermal-zone performance counter, falling back to `MSAcpi_ThermalZoneTemperature`) and GPU temperature (`nvidia-smi` when present), then shows `CPU nC  GPU nC` in the status bar. Sampling never blocks typing or quitting.
 
 ---
 
@@ -58,6 +60,7 @@ pane/
 │   ├── LineEndings.hpp       # CRLF/LF/CR detect, normalize, serialize
 │   ├── Clipboard.hpp         # Win32 clipboard UTF-8 bridge
 │   ├── WebSearch.hpp         # Query encoding + default-browser launch
+│   ├── SystemTemps.hpp       # Background CPU/GPU temperature monitor
 │   ├── NetworkInfo.hpp       # Local IPv4 address lookup
 │   └── Utf8.hpp              # UTF-8 encode/decode/width helpers
 ├── src/
@@ -69,6 +72,7 @@ pane/
 │   ├── FileIO.cpp            # Normalized load + temp-file atomic save
 │   ├── Clipboard.cpp         # CF_UNICODETEXT read/write helpers
 │   ├── WebSearch.cpp         # ShellExecute search in default browser
+│   ├── SystemTemps.cpp       # Hidden-process CPU/GPU temperature probes
 │   ├── NetworkInfo.cpp       # GetAdaptersAddresses IPv4 discovery
 │   └── main.cpp              # Editing loop, prompts, search, undo, rendering
 ├── install.ps1               # One-step Windows installer (adds pane to PATH)
@@ -149,7 +153,8 @@ Additional behavior:
 - Line numbers are shown in a gutter; long lines scroll horizontally, tabs expand to 4 spaces, and the viewport keeps a small scroll margin around the cursor.
 - UTF-8 text (e.g. `café`, CJK) is decoded, edited, and rendered as whole codepoints.
 - C++ source is syntax-highlighted automatically (keywords, types, strings, numbers, preprocessor directives, comments, and function calls).
-- The status bar shows the live session timer ("time wasted coding") and the machine's local IPv4 address on the right; it refreshes once per second without flicker.
+- The status bar shows the live session timer ("time wasted coding"), CPU/GPU temperatures in Celsius, and the machine's local IPv4 address on the right; it refreshes without flicker.
+- Temperatures are best-effort: CPU uses a Windows thermal-zone counter (or WMI as fallback), GPU uses `nvidia-smi` if installed. Missing sensors simply show `--`; sampling runs on a background thread and never blocks the editor.
 - Rendering is row-diffed: only changed lines are repainted, so the per-second clock update does not flicker.
 - Save, search, undo/redo, deletion, and clipboard results are reported in the status bar.
 - Saves are atomic (write to `.panetmp`, then replace) and preserve the file's original line endings; the current convention (`CRLF`/`LF`/`CR`) is shown in the status bar.
@@ -165,6 +170,7 @@ Usage: `pane [path\to\file]` from any directory — an existing file is loaded, 
 | `Ln x, Col y` | 1-based cursor line and display column |
 | `Sel` | Shown while a selection is active |
 | `CRLF` / `LF` / `CR` | Line-ending convention that will be used on save |
+| `CPU nC` / `GPU nC` | Current temperatures in Celsius (`--` when unavailable) |
 | `TIME hh:mm:ss` | Elapsed editing time this session |
 | `IP a.b.c.d` | Machine's primary local IPv4 address |
 
@@ -181,6 +187,7 @@ Usage: `pane [path\to\file]` from any directory — an existing file is loaded, 
 - [x] **Milestone 4:** Search (`Ctrl+F`) and snapshot undo/redo history (`Ctrl+Z` / `Ctrl+Y`)
 - [x] **Milestone 5:** Selection + clipboard (`Shift` movement, `Ctrl+A/C/X/V`), atomic saves with CRLF/LF/CR preservation, find-next/highlight (`F3` / `Shift+F3`), and go-to-line (`Ctrl+G`)
 - [x] **Milestone 6:** Web search from the editor (`F10`): prompt for a query (prefilled from the selection) and open the default browser
+- [x] **Milestone 7:** Live CPU/GPU temperatures in the status bar via a non-blocking background monitor
 
 ### Planned / ideas
 

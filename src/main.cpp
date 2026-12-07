@@ -7,6 +7,7 @@
 #include "ScreenRenderer.hpp"
 #include "Search.hpp"
 #include "SyntaxHighlighter.hpp"
+#include "SystemTemps.hpp"
 #include "TerminalSession.hpp"
 #include "UndoHistory.hpp"
 #include "Utf8.hpp"
@@ -239,7 +240,8 @@ void render(TerminalSession& term, ScreenRenderer& renderer, const GapBuffer& bu
             const std::string& filename, bool modified, int& scroll, int& colScroll,
             const SyntaxHighlighter& highlighter, const std::string& message,
             const std::string& localIp, std::chrono::steady_clock::time_point startTime,
-            std::size_t anchor, const std::string& highlightQuery, const std::string& eolLabel) {
+            std::size_t anchor, const std::string& highlightQuery, const std::string& eolLabel,
+            const std::string& tempsText) {
     auto [rows, cols] = term.getWindowSize();
     if (rows < 2) {
         rows = 2;
@@ -349,7 +351,7 @@ void render(TerminalSession& term, ScreenRenderer& renderer, const GapBuffer& bu
     }
 
     const std::string right =
-        " TIME " + formatElapsed(startTime) + "   IP " + localIp + " ";
+        " " + tempsText + "   TIME " + formatElapsed(startTime) + "   IP " + localIp + " ";
     std::string status;
     if (static_cast<int>(right.size()) >= cols) {
         status = right.substr(0, static_cast<std::size_t>(cols));
@@ -522,8 +524,10 @@ int main(int argc, char** argv) {
 
         const std::string eolLabel = (eol == "\r\n") ? "CRLF" : (eol == "\n") ? "LF" : "CR";
         const std::string localIp = getLocalIpAddress();
+        SystemTemps temps;
         const auto startTime = std::chrono::steady_clock::now();
         long long lastTickSecond = elapsedSeconds(startTime);
+        std::string lastTemps = temps.status();
 
         bool modified = false;
         int scroll = 0;
@@ -545,7 +549,7 @@ int main(int argc, char** argv) {
 
         auto redraw = [&]() {
             render(term, renderer, buffer, filename, modified, scroll, colScroll, highlighter,
-                   message, localIp, startTime, anchor, lastQuery, eolLabel);
+                   message, localIp, startTime, anchor, lastQuery, eolLabel, temps.status());
         };
         redraw();
 
@@ -614,8 +618,10 @@ int main(int argc, char** argv) {
             }
             if (event.type == KeyType::Tick) {
                 const long long second = elapsedSeconds(startTime);
-                if (second != lastTickSecond) {
+                const std::string nowTemps = temps.status();
+                if (second != lastTickSecond || nowTemps != lastTemps) {
                     lastTickSecond = second;
+                    lastTemps = nowTemps;
                     redraw();
                 }
                 continue;
