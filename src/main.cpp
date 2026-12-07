@@ -1,8 +1,11 @@
 #include "GapBuffer.hpp"
 #include "InputDecoder.hpp"
 #include "NetworkInfo.hpp"
+#include "ScreenRenderer.hpp"
+#include "Search.hpp"
 #include "SyntaxHighlighter.hpp"
 #include "TerminalSession.hpp"
+#include "UndoHistory.hpp"
 #include "Utf8.hpp"
 
 #include <algorithm>
@@ -18,6 +21,7 @@ namespace {
 
 constexpr int kTabWidth = 4;
 constexpr int kTickMs = 250;
+constexpr int kScrollMargin = 2;
 
 bool loadFile(const std::string& path, GapBuffer& buffer) {
     std::ifstream in(path, std::ios::binary);
@@ -194,10 +198,10 @@ long long elapsedSeconds(std::chrono::steady_clock::time_point start) {
     return seconds < 0 ? 0 : seconds;
 }
 
-void render(TerminalSession& term, const GapBuffer& buffer, const std::string& filename,
-            bool modified, int& scroll, int& colScroll, const SyntaxHighlighter& highlighter,
-            const std::string& message, const std::string& localIp,
-            std::chrono::steady_clock::time_point startTime) {
+void render(TerminalSession& term, ScreenRenderer& renderer, const GapBuffer& buffer,
+            const std::string& filename, bool modified, int& scroll, int& colScroll,
+            const SyntaxHighlighter& highlighter, const std::string& message,
+            const std::string& localIp, std::chrono::steady_clock::time_point startTime) {
     auto [rows, cols] = term.getWindowSize();
     if (rows < 2) {
         rows = 2;
@@ -214,7 +218,8 @@ void render(TerminalSession& term, const GapBuffer& buffer, const std::string& f
 
     const std::vector<std::string> lines = splitLines(buffer.str());
     const int totalLines = static_cast<int>(lines.size());
-    const auto [cursorLine, cursorCol] = buffer.cursorLineColumn();
+    const auto lineColumn = buffer.cursorLineColumn();
+    const std::size_t cursorLine = lineColumn.first;
 
     int lineNumWidth = 1;
     for (int n = totalLines; n >= 10; n /= 10) {
@@ -229,15 +234,21 @@ void render(TerminalSession& term, const GapBuffer& buffer, const std::string& f
     const std::string_view cursorLineText =
         (cursorLine < lines.size()) ? std::string_view(lines[cursorLine]) : std::string_view();
     const int cursorDisplayCol = displayWidth(cursorLineText);
+    const int cursorLineInt = static_cast<int>(cursorLine);
 
-    if (static_cast<int>(cursorLine) < scroll) {
-        scroll = static_cast<int>(cursorLine);
+    const int margin = std::min(kScrollMargin, (viewRows - 1) / 2);
+    if (cursorLineInt < scroll + margin) {
+        scroll = cursorLineInt - margin;
     }
-    if (static_cast<int>(cursorLine) >= scroll + viewRows) {
-        scroll = static_cast<int>(cursorLine) - viewRows + 1;
+    if (cursorLineInt >= scroll + viewRows - margin) {
+        scroll = cursorLineInt - viewRows + margin + 1;
     }
     if (scroll < 0) {
         scroll = 0;
+    }
+    const int maxScroll = std::max(0, totalLines - viewRows);
+    if (scroll > maxScroll) {
+        scroll = maxScroll;
     }
 
     if (cursorDisplayCol < colScroll) {
@@ -250,28 +261,24 @@ void render(TerminalSession& term, const GapBuffer& buffer, const std::string& f
         colScroll = 0;
     }
 
-    std::string out = "\x1b[?25l\x1b[2J\x1b[H";
+    std::vector<std::string> screen(static_cast<std::size_t>(rows));
     bool inBlockComment = false;
-    bool firstVisible = true;
     const int lastVisible = scroll + viewRows - 1;
     for (int index = 0; index < totalLines; ++index) {
         const std::vector<Token> tokens =
             highlighter.tokenizeLine(lines[static_cast<std::size_t>(index)], inBlockComment);
 
         if (index >= scroll && index <= lastVisible) {
-            if (!firstVisible) {
-                out += "\r\n";
-            }
-            firstVisible = false;
-
+            std::string row;
             const std::string number = rightAlign(index + 1, lineNumWidth);
-            out += "\x1b[38;2;110;115;125m";
-            out.append(number.data(), number.size());
-            out += " \x1b[0m";
+            row += "\x1b[38;2;110;115;125m";
+            row.append(number.data(), number.size());
+            row += " \x1b[0m";
 
             const std::vector<Cell> cells =
                 expandLine(lines[static_cast<std::size_t>(index)], tokens);
-            appendCellRange(out, cells, colScroll, contentCols);
+            appendCellRange(row, cells, colScroll, contentCols);
+            screen[static_cast<std::size_t>(index - scroll)] = std::move(row);
         }
         if (index >= lastVisible) {
             break;
@@ -284,11 +291,10 @@ void render(TerminalSession& term, const GapBuffer& buffer, const std::string& f
     } else {
         left = " " + (filename.empty() ? std::string("[No Name]") : filename);
         if (modified) {
-            left += " [Modified]";
+            left += " *";
         }
-        left += "  Ln " + std::to_string(cursorLine + 1) + ", Col " +
+        left += "   Ln " + std::to_string(cursorLineInt + 1) + ", Col " +
                 std::to_string(cursorDisplayCol + 1);
-        left += "   Ctrl+S Save  Ctrl+Q Quit";
     }
 
     const std::string right =
@@ -305,9 +311,9 @@ void render(TerminalSession& term, const GapBuffer& buffer, const std::string& f
         }
         status = left + right;
     }
-    out += "\x1b[" + std::to_string(statusRow) + ";1H\x1b[2K\x1b[7m" + status + "\x1b[0m";
+    screen[static_cast<std::size_t>(statusRow - 1)] = "\x1b[7m" + status + "\x1b[0m";
 
-    int screenRow = static_cast<int>(cursorLine) - scroll + 1;
+    int screenRow = cursorLineInt - scroll + 1;
     int screenCol = gutterWidth + (cursorDisplayCol - colScroll) + 1;
     if (screenRow < 1) {
         screenRow = 1;
@@ -321,10 +327,9 @@ void render(TerminalSession& term, const GapBuffer& buffer, const std::string& f
     if (screenCol > cols) {
         screenCol = cols;
     }
-    out += "\x1b[" + std::to_string(screenRow) + ";" + std::to_string(screenCol) +
-           "H\x1b[?25h";
 
-    term.write(out);
+    renderer.render(term,
+                    ScreenRenderer::Frame{std::move(screen), screenRow, screenCol, true});
 }
 
 void drawPrompt(TerminalSession& term, const std::string& label, const std::string& value) {
@@ -438,8 +443,11 @@ int main(int argc, char** argv) {
 
         GapBuffer buffer;
         SyntaxHighlighter highlighter;
+        ScreenRenderer renderer;
+        UndoHistory history;
         std::string filename;
         std::string message;
+        std::string lastQuery;
         if (argc > 1) {
             filename = argv[1];
             if (!loadFile(filename, buffer)) {
@@ -447,6 +455,7 @@ int main(int argc, char** argv) {
                 message = "New file: " + filename;
             }
         }
+        std::string savedText = buffer.str();
 
         const std::string localIp = getLocalIpAddress();
         const auto startTime = std::chrono::steady_clock::now();
@@ -455,8 +464,21 @@ int main(int argc, char** argv) {
         bool modified = false;
         int scroll = 0;
         int colScroll = 0;
-        render(term, buffer, filename, modified, scroll, colScroll, highlighter, message, localIp,
-               startTime);
+
+        auto redraw = [&]() {
+            render(term, renderer, buffer, filename, modified, scroll, colScroll, highlighter,
+                   message, localIp, startTime);
+        };
+        redraw();
+
+        enum class EditRun { None, Insert, Backspace, Delete };
+        EditRun run = EditRun::None;
+        auto beginEdit = [&](EditRun kind) {
+            if (run != kind) {
+                history.record(buffer.str(), buffer.cursor());
+                run = kind;
+            }
+        };
 
         for (;;) {
             const KeyEvent event = decoder.next(kTickMs);
@@ -467,8 +489,7 @@ int main(int argc, char** argv) {
                 const long long second = elapsedSeconds(startTime);
                 if (second != lastTickSecond) {
                     lastTickSecond = second;
-                    render(term, buffer, filename, modified, scroll, colScroll, highlighter,
-                           message, localIp, startTime);
+                    redraw();
                 }
                 continue;
             }
@@ -483,72 +504,161 @@ int main(int argc, char** argv) {
                         quit = false;
                     } else if (choice == QuitChoice::Save) {
                         if (saveBuffer(term, decoder, buffer, filename, message)) {
+                            savedText = buffer.str();
                             modified = false;
                         } else {
                             quit = false;
                         }
                     }
                 }
+                run = EditRun::None;
                 if (quit) {
                     return 0;
                 }
-                render(term, buffer, filename, modified, scroll, colScroll, highlighter, message,
-                       localIp, startTime);
+                renderer.invalidate();
+                redraw();
                 continue;
             }
 
             switch (event.type) {
                 case KeyType::Character:
+                    beginEdit(EditRun::Insert);
                     buffer.insertCodepoint(event.character);
                     modified = true;
                     break;
                 case KeyType::Enter:
+                    beginEdit(EditRun::Insert);
                     buffer.insert('\n');
                     modified = true;
                     break;
                 case KeyType::Tab:
+                    beginEdit(EditRun::Insert);
                     buffer.insert('\t');
                     modified = true;
                     break;
                 case KeyType::Backspace:
-                    if (buffer.backspaceCodepoint()) {
+                    if (buffer.cursor() > 0) {
+                        beginEdit(EditRun::Backspace);
+                        buffer.backspaceCodepoint();
                         modified = true;
+                    } else {
+                        run = EditRun::None;
                     }
                     break;
                 case KeyType::Delete:
-                    if (buffer.eraseCodepoint()) {
+                    if (buffer.cursor() < buffer.size()) {
+                        beginEdit(EditRun::Delete);
+                        buffer.eraseCodepoint();
                         modified = true;
+                    } else {
+                        run = EditRun::None;
                     }
                     break;
                 case KeyType::ArrowLeft:
+                    run = EditRun::None;
                     buffer.moveLeftCodepoint();
                     break;
                 case KeyType::ArrowRight:
+                    run = EditRun::None;
                     buffer.moveRightCodepoint();
                     break;
                 case KeyType::ArrowUp:
+                    run = EditRun::None;
                     buffer.moveUp();
                     break;
                 case KeyType::ArrowDown:
+                    run = EditRun::None;
                     buffer.moveDown();
                     break;
                 case KeyType::Home:
+                    run = EditRun::None;
                     buffer.moveHome();
                     break;
                 case KeyType::End:
+                    run = EditRun::None;
                     buffer.moveEnd();
                     break;
+                case KeyType::PageUp:
+                case KeyType::PageDown: {
+                    run = EditRun::None;
+                    const auto [rows, cols] = term.getWindowSize();
+                    (void)cols;
+                    int pageRows = std::max(1, rows - 2);
+                    for (int i = 0; i < pageRows; ++i) {
+                        const bool moved = (event.type == KeyType::PageUp) ? buffer.moveUp()
+                                                                           : buffer.moveDown();
+                        if (!moved) {
+                            break;
+                        }
+                    }
+                    break;
+                }
                 case KeyType::Save:
+                    run = EditRun::None;
                     if (saveBuffer(term, decoder, buffer, filename, message)) {
+                        savedText = buffer.str();
                         modified = false;
+                    }
+                    renderer.invalidate();
+                    break;
+                case KeyType::Find: {
+                    run = EditRun::None;
+                    std::string query;
+                    if (!readPrompt(term, decoder, "Find: ", lastQuery, query)) {
+                        message = "Search cancelled";
+                    } else if (query.empty()) {
+                        message = "Search: empty query";
+                    } else {
+                        lastQuery = query;
+                        const std::string text = buffer.str();
+                        std::size_t start = buffer.cursor();
+                        if (start < text.size() &&
+                            text.compare(start, query.size(), query) == 0) {
+                            ++start;
+                        }
+                        std::size_t found = 0;
+                        if (search::next(text, query, start, found)) {
+                            buffer.moveTo(found);
+                            message = "Found: " + query;
+                        } else {
+                            message = "Not found: " + query;
+                        }
+                    }
+                    renderer.invalidate();
+                    break;
+                }
+                case KeyType::Undo:
+                    run = EditRun::None;
+                    if (history.canUndo()) {
+                        const UndoHistory::Snapshot snapshot =
+                            history.undo(UndoHistory::Snapshot{buffer.str(), buffer.cursor()});
+                        buffer.setText(snapshot.text);
+                        buffer.moveTo(snapshot.cursor);
+                        modified = (buffer.str() != savedText);
+                        message = "Undo";
+                    } else {
+                        message = "Nothing to undo";
+                    }
+                    break;
+                case KeyType::Redo:
+                    run = EditRun::None;
+                    if (history.canRedo()) {
+                        const UndoHistory::Snapshot snapshot =
+                            history.redo(UndoHistory::Snapshot{buffer.str(), buffer.cursor()});
+                        buffer.setText(snapshot.text);
+                        buffer.moveTo(snapshot.cursor);
+                        modified = (buffer.str() != savedText);
+                        message = "Redo";
+                    } else {
+                        message = "Nothing to redo";
                     }
                     break;
                 default:
+                    run = EditRun::None;
                     break;
             }
 
-            render(term, buffer, filename, modified, scroll, colScroll, highlighter, message,
-                   localIp, startTime);
+            redraw();
         }
     } catch (const std::exception& ex) {
         std::fprintf(stderr, "Error: %s\n", ex.what());

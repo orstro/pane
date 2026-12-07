@@ -21,6 +21,9 @@ enum class KeyType {
     PageDown,
     Insert,
     Save,       // Ctrl+S
+    Find,       // Ctrl+F
+    Undo,       // Ctrl+Z
+    Redo,       // Ctrl+Y
     Quit,       // Ctrl+Q (or Ctrl+C)
     Tick,       // timeout elapsed with no input (clock refresh)
     Unknown,

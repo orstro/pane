@@ -31,6 +31,9 @@ public:
     void moveHome();
     void moveEnd();
 
+    // Moves the cursor to logicalPos (clamped; aligned to a codepoint start).
+    void moveTo(std::size_t logicalPos);
+
     void setText(std::string_view text);
 
     std::size_t cursor() const noexcept { return gapStart_; }

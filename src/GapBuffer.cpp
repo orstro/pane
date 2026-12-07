@@ -236,6 +236,13 @@ void GapBuffer::moveEnd() {
     moveGap(e);
 }
 
+void GapBuffer::moveTo(std::size_t logicalPos) {
+    if (logicalPos > size()) {
+        logicalPos = size();
+    }
+    moveGap(alignToCodepointBoundary(logicalPos));
+}
+
 void GapBuffer::setText(std::string_view text) {
     buf_.assign(text.begin(), text.end());
     if (buf_.empty()) {

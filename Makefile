@@ -4,8 +4,8 @@ LDFLAGS = -static -static-libgcc -static-libstdc++
 LIBS = -liphlpapi -lws2_32
 
 TARGET = pane.exe
-SRCS = src/main.cpp src/TerminalSession.cpp src/InputDecoder.cpp src/GapBuffer.cpp src/SyntaxHighlighter.cpp src/NetworkInfo.cpp
-HEADERS = include/TerminalSession.hpp include/InputDecoder.hpp include/KeyEvent.hpp include/GapBuffer.hpp include/SyntaxHighlighter.hpp include/Utf8.hpp include/NetworkInfo.hpp
+SRCS = src/main.cpp src/TerminalSession.cpp src/InputDecoder.cpp src/GapBuffer.cpp src/SyntaxHighlighter.cpp src/NetworkInfo.cpp src/ScreenRenderer.cpp
+HEADERS = include/TerminalSession.hpp include/InputDecoder.hpp include/KeyEvent.hpp include/GapBuffer.hpp include/SyntaxHighlighter.hpp include/Utf8.hpp include/NetworkInfo.hpp include/ScreenRenderer.hpp include/Search.hpp include/UndoHistory.hpp
 
 WINUSER ?= $(shell cmd.exe /c "echo %USERNAME%" 2>/dev/null | tr -d '\r')
 DESKTOP ?= /mnt/c/Users/$(WINUSER)/Desktop

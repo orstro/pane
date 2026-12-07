@@ -65,6 +65,12 @@ KeyEvent InputDecoder::next(int timeoutMs) {
             return {KeyType::Quit, 0};
         case 0x13:  // Ctrl+S
             return {KeyType::Save, 0};
+        case 0x06:  // Ctrl+F
+            return {KeyType::Find, 0};
+        case 0x1a:  // Ctrl+Z
+            return {KeyType::Undo, 0};
+        case 0x19:  // Ctrl+Y
+            return {KeyType::Redo, 0};
         default:
             break;
     }

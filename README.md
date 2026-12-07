@@ -2,7 +2,7 @@
 
 A minimalist, zero-dependency terminal text editor for Windows built in modern C++20.
 
-> **Project Status:** **Milestone 2 + Syntax Highlighting + UX hardening** — Raw VT escape sequences are decoded into typed key events, text is stored in a gap buffer, files can be opened, edited, and saved (`Ctrl+S` / `Ctrl+Q`), C++ source is tokenized with ANSI RGB syntax colors, and the editor now supports Save-As, unsaved-change confirmation, line numbers, horizontal scrolling, tab expansion, UTF-8 text, and a live status-bar readout of elapsed coding time and the local IPv4 address. A flicker-free renderer plus search/undo are planned in upcoming milestones.
+> **Project Status:** **Milestones 1–4 complete** — Raw VT escape sequences become typed key events, text lives in a gap buffer, files open/edit/save (`Ctrl+S` / `Ctrl+Q`), C++ is syntax-highlighted with ANSI RGB colors, and the editor now has a diff-based flicker-free renderer, a scrolling viewport with page keys, search (`Ctrl+F`), and undo/redo (`Ctrl+Z` / `Ctrl+Y`), plus a live status bar with elapsed coding time and the local IPv4 address.
 
 ---
 
@@ -24,12 +24,14 @@ pane separates platform-specific Windows console handling from core text manipul
    - Supports a timed read that emits `KeyType::Tick` when no key arrives within the timeout, letting the UI refresh the clock without busy-waiting.
 3. **`GapBuffer` (Text Storage Engine)** *(Implemented)*
    - A decoupled, O(1) amortized text buffer that handles insertions, deletions, and cursor movement with zero dependency on Win32 or screen rendering. UTF-8 aware: cursor movement, backspace, and delete operate on whole codepoints.
-4. **`ScreenRenderer` (Single-Flush ANSI Framebuffer)** *(Planned — Milestone 3)*
-   - Composes the entire viewport, status bar, and line numbers into a single `std::string` buffer and flushes it in one `WriteConsoleA` call to eliminate flicker.
+4. **`ScreenRenderer` (Diff-Based ANSI Framebuffer)** *(Implemented)*
+   - Composes the viewport, gutter, and status bar into styled rows, then repaints only the rows that changed since the previous frame. The whole frame is flushed in a single `WriteConsoleA`, so typing and the ticking clock no longer cause full-screen flicker.
 5. **`SyntaxHighlighter` (Stateless C++ Tokenizer)** *(Implemented)*
    - Lightweight per-line lexer (inspired by `antirez/kilo`) highlighting C++ keywords, types, string/char literals, numbers, preprocessor directives, comments, and function calls using ANSI 24-bit RGB colors. Block-comment state is carried line-to-line by a single boolean.
 6. **`NetworkInfo` (Local Address Lookup)** *(Implemented)*
    - Uses `GetAdaptersAddresses` to find the primary active, non-loopback IPv4 address shown in the status bar. No Winsock initialization or external dependency is required.
+7. **`UndoHistory` + `Search` (Editing Services)** *(Implemented)*
+   - Snapshot undo/redo with per-run grouping (a burst of typing undoes as one step), plus wrap-around search that reuses the previous query.
 
 ---
 
@@ -43,6 +45,9 @@ pane/
 │   ├── InputDecoder.hpp      # VT escape-sequence → KeyEvent parser
 │   ├── GapBuffer.hpp         # Text storage engine interface
 │   ├── SyntaxHighlighter.hpp # C++ tokenizer interface
+│   ├── ScreenRenderer.hpp    # Diff-based, single-flush renderer
+│   ├── UndoHistory.hpp       # Snapshot undo/redo stacks
+│   ├── Search.hpp            # Wrap-around search helper
 │   ├── NetworkInfo.hpp       # Local IPv4 address lookup
 │   └── Utf8.hpp              # UTF-8 encode/decode/width helpers
 ├── src/
@@ -50,8 +55,9 @@ pane/
 │   ├── InputDecoder.cpp      # VT escape-sequence + UTF-8 decoding
 │   ├── GapBuffer.cpp         # Gap-buffer insert/delete/cursor operations
 │   ├── SyntaxHighlighter.cpp # Per-line C++ tokenizer + ANSI RGB colors
+│   ├── ScreenRenderer.cpp    # Row-diff rendering + cursor placement
 │   ├── NetworkInfo.cpp       # GetAdaptersAddresses IPv4 discovery
-│   └── main.cpp              # Editing loop, prompts, file I/O, rendering
+│   └── main.cpp              # Editing loop, prompts, search, undo, rendering
 ├── install.ps1               # One-step Windows installer (adds pane to PATH)
 ├── Makefile                  # MinGW-w64 cross-compilation & Desktop deploy
 └── README.md
@@ -103,7 +109,7 @@ make install
 
 ---
 
-## Current Controls (Milestone 2 Prototype)
+## Controls
 
 | Key | Action |
 | :--- | :--- |
@@ -112,16 +118,20 @@ make install
 | **Backspace / Delete** | Delete before / after the cursor |
 | **Arrow keys** | Move the cursor |
 | **`Home` / `End`** | Move to the start / end of the line |
+| **`PageUp` / `PageDown`** | Scroll the viewport by a page |
+| **`Ctrl+F`** | Find; reuses the previous query and wraps around |
+| **`Ctrl+Z` / `Ctrl+Y`** | Undo / redo (typing bursts group into one step) |
 | **`Ctrl+S`** | Save the current file (prompts for a name when new) |
 | **`Ctrl+Q`** | Quit; confirms if there are unsaved changes |
 
 Additional behavior:
 
-- Line numbers are shown in a gutter; long lines scroll horizontally and tabs expand to 4 spaces.
+- Line numbers are shown in a gutter; long lines scroll horizontally, tabs expand to 4 spaces, and the viewport keeps a small scroll margin around the cursor.
 - UTF-8 text (e.g. `café`, CJK) is decoded, edited, and rendered as whole codepoints.
 - C++ source is syntax-highlighted automatically (keywords, types, strings, numbers, preprocessor directives, comments, and function calls).
 - The status bar shows the live session timer ("time wasted coding") and the machine's local IPv4 address on the right; it refreshes once per second without flicker.
-- Save failures and actions are reported in the status bar.
+- Rendering is row-diffed: only changed lines are repainted, so the per-second clock update does not flicker.
+- Save, search, undo/redo, and error results are reported in the status bar.
 
 Usage: `pane [path\to\file]` from any directory — an existing file is loaded, and `Ctrl+S` writes it back (creating it if it did not exist).
 
@@ -134,5 +144,5 @@ Usage: `pane [path\to\file]` from any directory — an existing file is loaded, 
 - [x] **Syntax highlighting:** Kilo-inspired per-line C++ tokenizer with ANSI RGB colors
 - [x] **UX hardening:** Save-As, unsaved-change confirmation, line numbers, horizontal scroll, tab expansion, UTF-8 support
 - [x] **Live status readout:** session coding timer + local IPv4 address, refreshed by a timed input read
-- [ ] **Milestone 3:** Flicker-free `ScreenRenderer`, scrolling viewport, and status bar polish
-- [ ] **Milestone 4:** Search (`Ctrl+F`) and undo/redo history
+- [x] **Milestone 3:** Diff-based flicker-free `ScreenRenderer`, scrolling viewport with page keys, and status bar polish
+- [x] **Milestone 4:** Search (`Ctrl+F`) and snapshot undo/redo history (`Ctrl+Z` / `Ctrl+Y`)
