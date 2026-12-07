@@ -2,7 +2,7 @@
 
 A minimalist, zero-dependency terminal text editor for Windows built in modern C++20.
 
-> **Project Status:** **Milestones 1–4 complete** — Raw VT escape sequences become typed key events, text lives in a gap buffer, files open/edit/save (`Ctrl+S` / `Ctrl+Q`), C++ is syntax-highlighted with ANSI RGB colors, and the editor now has a diff-based flicker-free renderer, a scrolling viewport with page keys, search (`Ctrl+F`), and undo/redo (`Ctrl+Z` / `Ctrl+Y`), plus a live status bar with elapsed coding time and the local IPv4 address.
+> **Project Status:** **Milestones 1–5 complete** — Raw VT escape sequences become typed key events, text lives in a gap buffer, files open/edit/save (`Ctrl+S` / `Ctrl+Q`), C++ is syntax-highlighted with ANSI RGB colors, and the editor has a diff-based flicker-free renderer, a scrolling viewport with page keys, search with match highlighting (`Ctrl+F`, `F3` / `Shift+F3`), undo/redo (`Ctrl+Z` / `Ctrl+Y`), selection with clipboard copy/cut/paste, go-to-line (`Ctrl+G`), atomic saves that preserve CRLF/LF/CR line endings, and a live status bar with elapsed coding time and the local IPv4 address.
 
 ---
 
@@ -32,6 +32,10 @@ pane separates platform-specific Windows console handling from core text manipul
    - Uses `GetAdaptersAddresses` to find the primary active, non-loopback IPv4 address shown in the status bar. No Winsock initialization or external dependency is required.
 7. **`UndoHistory` + `Search` (Editing Services)** *(Implemented)*
    - Snapshot undo/redo with per-run grouping (a burst of typing undoes as one step), plus wrap-around search that reuses the previous query.
+8. **`FileIO` + `LineEndings` (Safe Persistence)** *(Implemented)*
+   - Loads normalize CRLF/CR to LF internally; saves are atomic (temp file + `MoveFileEx`) and re-serialize to the original CRLF/LF/CR convention.
+9. **`Clipboard` (Selection Copy/Paste)** *(Implemented)*
+   - Selection-aware copy/cut/paste through the Win32 clipboard (`CF_UNICODETEXT`, with an ANSI fallback), UTF-8 in both directions.
 
 ---
 
@@ -48,6 +52,9 @@ pane/
 │   ├── ScreenRenderer.hpp    # Diff-based, single-flush renderer
 │   ├── UndoHistory.hpp       # Snapshot undo/redo stacks
 │   ├── Search.hpp            # Wrap-around search helper
+│   ├── FileIO.hpp            # Load + atomic save interface
+│   ├── LineEndings.hpp       # CRLF/LF/CR detect, normalize, serialize
+│   ├── Clipboard.hpp         # Win32 clipboard UTF-8 bridge
 │   ├── NetworkInfo.hpp       # Local IPv4 address lookup
 │   └── Utf8.hpp              # UTF-8 encode/decode/width helpers
 ├── src/
@@ -56,6 +63,8 @@ pane/
 │   ├── GapBuffer.cpp         # Gap-buffer insert/delete/cursor operations
 │   ├── SyntaxHighlighter.cpp # Per-line C++ tokenizer + ANSI RGB colors
 │   ├── ScreenRenderer.cpp    # Row-diff rendering + cursor placement
+│   ├── FileIO.cpp            # Normalized load + temp-file atomic save
+│   ├── Clipboard.cpp         # CF_UNICODETEXT read/write helpers
 │   ├── NetworkInfo.cpp       # GetAdaptersAddresses IPv4 discovery
 │   └── main.cpp              # Editing loop, prompts, search, undo, rendering
 ├── install.ps1               # One-step Windows installer (adds pane to PATH)
@@ -117,9 +126,15 @@ make install
 | **Enter / Tab** | Insert a newline / tab |
 | **Backspace / Delete** | Delete before / after the cursor |
 | **Arrow keys** | Move the cursor |
+| **`Shift` + movement** | Extend the selection |
 | **`Home` / `End`** | Move to the start / end of the line |
 | **`PageUp` / `PageDown`** | Scroll the viewport by a page |
-| **`Ctrl+F`** | Find; reuses the previous query and wraps around |
+| **`Ctrl+A`** | Select all |
+| **`Ctrl+C` / `Ctrl+X`** | Copy / cut the selection |
+| **`Ctrl+V`** | Paste from the clipboard |
+| **`Ctrl+F`** | Find; reuses the previous query and highlights matches |
+| **`F3` / `Shift+F3`** | Find next / previous |
+| **`Ctrl+G`** | Go to a line number |
 | **`Ctrl+Z` / `Ctrl+Y`** | Undo / redo (typing bursts group into one step) |
 | **`Ctrl+S`** | Save the current file (prompts for a name when new) |
 | **`Ctrl+Q`** | Quit; confirms if there are unsaved changes |
@@ -131,7 +146,9 @@ Additional behavior:
 - C++ source is syntax-highlighted automatically (keywords, types, strings, numbers, preprocessor directives, comments, and function calls).
 - The status bar shows the live session timer ("time wasted coding") and the machine's local IPv4 address on the right; it refreshes once per second without flicker.
 - Rendering is row-diffed: only changed lines are repainted, so the per-second clock update does not flicker.
-- Save, search, undo/redo, and error results are reported in the status bar.
+- Save, search, undo/redo, deletion, and clipboard results are reported in the status bar.
+- Saves are atomic (write to `.panetmp`, then replace) and preserve the file's original line endings; the current convention (`CRLF`/`LF`/`CR`) is shown in the status bar.
+- Search matches in the visible viewport are highlighted, and selections invert to a blue background.
 
 Usage: `pane [path\to\file]` from any directory — an existing file is loaded, and `Ctrl+S` writes it back (creating it if it did not exist).
 
@@ -146,3 +163,4 @@ Usage: `pane [path\to\file]` from any directory — an existing file is loaded, 
 - [x] **Live status readout:** session coding timer + local IPv4 address, refreshed by a timed input read
 - [x] **Milestone 3:** Diff-based flicker-free `ScreenRenderer`, scrolling viewport with page keys, and status bar polish
 - [x] **Milestone 4:** Search (`Ctrl+F`) and snapshot undo/redo history (`Ctrl+Z` / `Ctrl+Y`)
+- [x] **Milestone 5:** Selection + clipboard (`Shift` movement, `Ctrl+A/C/X/V`), atomic saves with CRLF/LF/CR preservation, find-next/highlight (`F3` / `Shift+F3`), and go-to-line (`Ctrl+G`)

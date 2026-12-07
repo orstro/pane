@@ -22,6 +22,9 @@ public:
     bool backspaceCodepoint();
     bool eraseCodepoint();
 
+    // Deletes the byte range [start, end), aligned to codepoint boundaries.
+    bool eraseRange(std::size_t start, std::size_t end);
+
     void moveLeft();
     void moveRight();
     void moveLeftCodepoint();

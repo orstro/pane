@@ -4,7 +4,27 @@
 
 namespace {
 constexpr int kReadChunkSize = 64;
+
+// CSI modifier parameter is 1 + bitmask (shift=1, alt=2, ctrl=4). Only the
+// Shift bit is needed by the editor. Parameters look like "1;2" or "5;2".
+bool csiShift(const std::string& params) {
+    const std::size_t semi = params.find(';');
+    if (semi == std::string::npos) {
+        return false;
+    }
+    int modifier = 0;
+    bool any = false;
+    for (std::size_t i = semi + 1; i < params.size(); ++i) {
+        const char c = params[i];
+        if (c < '0' || c > '9') {
+            break;
+        }
+        modifier = modifier * 10 + (c - '0');
+        any = true;
+    }
+    return any && modifier > 1 && (((modifier - 1) & 1) != 0);
 }
+}  // namespace
 
 InputDecoder::InputDecoder(ByteSource source) : source_(std::move(source)) {}
 
@@ -61,16 +81,25 @@ KeyEvent InputDecoder::next(int timeoutMs) {
         case 0x08:
             return {KeyType::Backspace, 0};
         case 0x11:  // Ctrl+Q
-        case 0x03:  // Ctrl+C (raw mode disables the signal)
             return {KeyType::Quit, 0};
         case 0x13:  // Ctrl+S
             return {KeyType::Save, 0};
         case 0x06:  // Ctrl+F
             return {KeyType::Find, 0};
+        case 0x07:  // Ctrl+G
+            return {KeyType::GoToLine, 0};
         case 0x1a:  // Ctrl+Z
             return {KeyType::Undo, 0};
         case 0x19:  // Ctrl+Y
             return {KeyType::Redo, 0};
+        case 0x01:  // Ctrl+A
+            return {KeyType::SelectAll, 0};
+        case 0x03:  // Ctrl+C
+            return {KeyType::Copy, 0};
+        case 0x18:  // Ctrl+X
+            return {KeyType::Cut, 0};
+        case 0x16:  // Ctrl+V
+            return {KeyType::Paste, 0};
         default:
             break;
     }
@@ -164,19 +193,23 @@ KeyEvent InputDecoder::decodeCSI() {
         return {KeyType::Unknown, 0};
     }
 
+    const bool shift = csiShift(params);
+
     switch (final) {
         case 'A':
-            return {KeyType::ArrowUp, 0};
+            return {KeyType::ArrowUp, 0, shift};
         case 'B':
-            return {KeyType::ArrowDown, 0};
+            return {KeyType::ArrowDown, 0, shift};
         case 'C':
-            return {KeyType::ArrowRight, 0};
+            return {KeyType::ArrowRight, 0, shift};
         case 'D':
-            return {KeyType::ArrowLeft, 0};
+            return {KeyType::ArrowLeft, 0, shift};
         case 'H':
-            return {KeyType::Home, 0};
+            return {KeyType::Home, 0, shift};
         case 'F':
-            return {KeyType::End, 0};
+            return {KeyType::End, 0, shift};
+        case 'R':
+            return {shift ? KeyType::FindPrev : KeyType::FindNext, 0, shift};
         case '~': {
             int code = 0;
             for (char c : params) {
@@ -189,24 +222,26 @@ KeyEvent InputDecoder::decodeCSI() {
             switch (code) {
                 case 1:
                 case 7:
-                    return {KeyType::Home, 0};
+                    return {KeyType::Home, 0, shift};
                 case 2:
-                    return {KeyType::Insert, 0};
+                    return {KeyType::Insert, 0, shift};
                 case 3:
-                    return {KeyType::Delete, 0};
+                    return {KeyType::Delete, 0, shift};
                 case 4:
                 case 8:
-                    return {KeyType::End, 0};
+                    return {KeyType::End, 0, shift};
                 case 5:
-                    return {KeyType::PageUp, 0};
+                    return {KeyType::PageUp, 0, shift};
                 case 6:
-                    return {KeyType::PageDown, 0};
+                    return {KeyType::PageDown, 0, shift};
+                case 13:
+                    return {shift ? KeyType::FindPrev : KeyType::FindNext, 0, shift};
                 default:
-                    return {KeyType::Unknown, 0};
+                    return {KeyType::Unknown, 0, shift};
             }
         }
         default:
-            return {KeyType::Unknown, 0};
+            return {KeyType::Unknown, 0, shift};
     }
 }
 
@@ -228,6 +263,8 @@ KeyEvent InputDecoder::decodeSS3() {
             return {KeyType::Home, 0};
         case 'F':
             return {KeyType::End, 0};
+        case 'R':
+            return {KeyType::FindNext, 0};
         default:
             return {KeyType::Unknown, 0};
     }

@@ -118,6 +118,30 @@ bool GapBuffer::eraseCodepoint() {
     return true;
 }
 
+bool GapBuffer::eraseRange(std::size_t start, std::size_t end) {
+    if (start > size()) {
+        start = size();
+    }
+    if (end > size()) {
+        end = size();
+    }
+    if (end <= start) {
+        return false;
+    }
+    start = alignToCodepointBoundary(start);
+    if (end < size()) {
+        while (end < size() && utf8::isContinuation(static_cast<unsigned char>(at(end)))) {
+            ++end;
+        }
+    }
+    if (end <= start) {
+        return false;
+    }
+    moveGap(start);
+    gapEnd_ += end - start;
+    return true;
+}
+
 void GapBuffer::moveLeft() {
     if (gapStart_ == 0) {
         return;

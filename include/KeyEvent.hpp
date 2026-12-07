@@ -22,9 +22,16 @@ enum class KeyType {
     Insert,
     Save,       // Ctrl+S
     Find,       // Ctrl+F
+    FindNext,   // F3
+    FindPrev,   // Shift+F3
+    GoToLine,   // Ctrl+G
     Undo,       // Ctrl+Z
     Redo,       // Ctrl+Y
-    Quit,       // Ctrl+Q (or Ctrl+C)
+    SelectAll,  // Ctrl+A
+    Copy,       // Ctrl+C
+    Cut,        // Ctrl+X
+    Paste,      // Ctrl+V
+    Quit,       // Ctrl+Q
     Tick,       // timeout elapsed with no input (clock refresh)
     Unknown,
     EndOfInput
@@ -33,4 +40,5 @@ enum class KeyType {
 struct KeyEvent {
     KeyType type = KeyType::Unknown;
     char32_t character = 0;  // valid only when type == KeyType::Character
+    bool shift = false;      // Shift modifier for navigation keys
 };

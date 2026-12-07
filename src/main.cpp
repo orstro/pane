@@ -1,5 +1,8 @@
+#include "Clipboard.hpp"
+#include "FileIO.hpp"
 #include "GapBuffer.hpp"
 #include "InputDecoder.hpp"
+#include "LineEndings.hpp"
 #include "NetworkInfo.hpp"
 #include "ScreenRenderer.hpp"
 #include "Search.hpp"
@@ -11,10 +14,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
-#include <fstream>
-#include <sstream>
+#include <filesystem>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -23,37 +26,24 @@ constexpr int kTabWidth = 4;
 constexpr int kTickMs = 250;
 constexpr int kScrollMargin = 2;
 
-bool loadFile(const std::string& path, GapBuffer& buffer) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
-        return false;
-    }
-    std::ostringstream contents;
-    contents << in.rdbuf();
-    buffer.setText(contents.str());
-    return true;
-}
+struct LineView {
+    std::string text;
+    std::size_t offset = 0;
+};
 
-bool saveFile(const std::string& path, const GapBuffer& buffer) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) {
-        return false;
-    }
-    const std::string text = buffer.str();
-    out.write(text.data(), static_cast<std::streamsize>(text.size()));
-    return static_cast<bool>(out);
-}
-
-std::vector<std::string> splitLines(const std::string& text) {
-    std::vector<std::string> lines;
+std::vector<LineView> splitLines(const std::string& text) {
+    std::vector<LineView> lines;
+    std::size_t lineStart = 0;
     std::string current;
-    for (char c : text) {
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
         if (c == '\n') {
             if (!current.empty() && current.back() == '\r') {
                 current.pop_back();
             }
-            lines.push_back(current);
+            lines.push_back(LineView{current, lineStart});
             current.clear();
+            lineStart = i + 1;
         } else {
             current.push_back(c);
         }
@@ -61,7 +51,7 @@ std::vector<std::string> splitLines(const std::string& text) {
     if (!current.empty() && current.back() == '\r') {
         current.pop_back();
     }
-    lines.push_back(current);
+    lines.push_back(LineView{current, lineStart});
     return lines;
 }
 
@@ -89,12 +79,30 @@ struct Cell {
     char32_t cp = U' ';
     TokenKind type = TokenKind::Default;
     bool continuation = false;
+    bool selected = false;
+    bool match = false;
 };
 
-std::vector<Cell> expandLine(std::string_view line, const std::vector<Token>& tokens) {
+std::vector<Cell> expandLine(std::string_view line, const std::vector<Token>& tokens,
+                             std::size_t lineOffset, std::size_t selStart, std::size_t selEnd,
+                             std::string_view highlight) {
+    std::vector<std::pair<std::size_t, std::size_t>> matches;
+    if (!highlight.empty()) {
+        std::size_t position = 0;
+        while (position <= line.size()) {
+            const std::size_t found = line.find(highlight, position);
+            if (found == std::string_view::npos) {
+                break;
+            }
+            matches.emplace_back(found, found + highlight.size());
+            position = found + 1;
+        }
+    }
+
     std::vector<Cell> cells;
     std::size_t tokenIndex = 0;
     std::size_t i = 0;
+    const bool hasSelection = selStart < selEnd;
     while (i < line.size()) {
         while (tokenIndex < tokens.size() &&
                i >= tokens[tokenIndex].start + tokens[tokenIndex].length) {
@@ -110,19 +118,30 @@ std::vector<Cell> expandLine(std::string_view line, const std::vector<Token>& to
         if (len == 0) {
             break;
         }
+
+        const std::size_t absolute = lineOffset + i;
+        const bool selected = hasSelection && absolute >= selStart && absolute < selEnd;
+        bool matched = false;
+        for (const auto& range : matches) {
+            if (i >= range.first && i < range.second) {
+                matched = true;
+                break;
+            }
+        }
+
         if (cp == U'\t') {
             const int width = kTabWidth - (static_cast<int>(cells.size()) % kTabWidth);
             for (int k = 0; k < width; ++k) {
-                cells.push_back(Cell{U' ', type, false});
+                cells.push_back(Cell{U' ', type, false, selected, matched});
             }
         } else {
             int width = utf8::codepointWidth(cp);
             if (width < 1) {
                 width = 1;
             }
-            cells.push_back(Cell{cp, type, false});
+            cells.push_back(Cell{cp, type, false, selected, matched});
             for (int k = 1; k < width; ++k) {
-                cells.push_back(Cell{0, type, true});
+                cells.push_back(Cell{0, type, true, selected, matched});
             }
         }
         i += len;
@@ -139,31 +158,48 @@ void appendCellRange(std::string& out, const std::vector<Cell>& cells, int colSc
     }
     const int end = std::min(total, start + maxCols);
 
-    TokenKind current = TokenKind::Default;
-    bool colorActive = false;
+    TokenKind currentType = TokenKind::Default;
+    bool currentSelected = false;
+    bool currentMatched = false;
+    bool styleActive = false;
+
+    auto applyStyle = [&](TokenKind type, bool selected, bool matched) {
+        if (styleActive) {
+            out += "\x1b[0m";
+        }
+        bool any = false;
+        if (selected) {
+            out += "\x1b[48;2;38;79;120m";
+            any = true;
+        } else if (matched) {
+            out += "\x1b[48;2;90;80;20m";
+            any = true;
+        }
+        const std::string_view color = SyntaxHighlighter::colorFor(type);
+        if (!color.empty()) {
+            out.append(color.data(), color.size());
+            any = true;
+        }
+        styleActive = any;
+    };
+
     for (int j = start; j < end; ++j) {
         const Cell& cell = cells[static_cast<std::size_t>(j)];
         if (cell.continuation) {
             continue;
         }
-        if (cell.type != current) {
-            if (colorActive) {
-                out += "\x1b[0m";
-            }
-            const std::string_view color = SyntaxHighlighter::colorFor(cell.type);
-            if (!color.empty()) {
-                out.append(color.data(), color.size());
-                colorActive = true;
-            } else {
-                colorActive = false;
-            }
-            current = cell.type;
+        if (cell.type != currentType || cell.selected != currentSelected ||
+            cell.match != currentMatched) {
+            applyStyle(cell.type, cell.selected, cell.match);
+            currentType = cell.type;
+            currentSelected = cell.selected;
+            currentMatched = cell.match;
         }
         char encoded[4];
         const int length = utf8::encode(cell.cp, encoded);
         out.append(encoded, static_cast<std::size_t>(length));
     }
-    if (colorActive) {
+    if (styleActive) {
         out += "\x1b[0m";
     }
 }
@@ -201,7 +237,8 @@ long long elapsedSeconds(std::chrono::steady_clock::time_point start) {
 void render(TerminalSession& term, ScreenRenderer& renderer, const GapBuffer& buffer,
             const std::string& filename, bool modified, int& scroll, int& colScroll,
             const SyntaxHighlighter& highlighter, const std::string& message,
-            const std::string& localIp, std::chrono::steady_clock::time_point startTime) {
+            const std::string& localIp, std::chrono::steady_clock::time_point startTime,
+            std::size_t anchor, const std::string& highlightQuery, const std::string& eolLabel) {
     auto [rows, cols] = term.getWindowSize();
     if (rows < 2) {
         rows = 2;
@@ -216,10 +253,14 @@ void render(TerminalSession& term, ScreenRenderer& renderer, const GapBuffer& bu
         viewRows = 1;
     }
 
-    const std::vector<std::string> lines = splitLines(buffer.str());
+    const std::string fullText = buffer.str();
+    const std::vector<LineView> lines = splitLines(fullText);
     const int totalLines = static_cast<int>(lines.size());
     const auto lineColumn = buffer.cursorLineColumn();
     const std::size_t cursorLine = lineColumn.first;
+    const std::size_t cursorPos = buffer.cursor();
+    const std::size_t selStart = std::min(anchor, cursorPos);
+    const std::size_t selEnd = std::max(anchor, cursorPos);
 
     int lineNumWidth = 1;
     for (int n = totalLines; n >= 10; n /= 10) {
@@ -232,7 +273,8 @@ void render(TerminalSession& term, ScreenRenderer& renderer, const GapBuffer& bu
     }
 
     const std::string_view cursorLineText =
-        (cursorLine < lines.size()) ? std::string_view(lines[cursorLine]) : std::string_view();
+        (cursorLine < lines.size()) ? std::string_view(lines[cursorLine].text)
+                                    : std::string_view();
     const int cursorDisplayCol = displayWidth(cursorLineText);
     const int cursorLineInt = static_cast<int>(cursorLine);
 
@@ -265,8 +307,8 @@ void render(TerminalSession& term, ScreenRenderer& renderer, const GapBuffer& bu
     bool inBlockComment = false;
     const int lastVisible = scroll + viewRows - 1;
     for (int index = 0; index < totalLines; ++index) {
-        const std::vector<Token> tokens =
-            highlighter.tokenizeLine(lines[static_cast<std::size_t>(index)], inBlockComment);
+        const LineView& line = lines[static_cast<std::size_t>(index)];
+        const std::vector<Token> tokens = highlighter.tokenizeLine(line.text, inBlockComment);
 
         if (index >= scroll && index <= lastVisible) {
             std::string row;
@@ -276,7 +318,7 @@ void render(TerminalSession& term, ScreenRenderer& renderer, const GapBuffer& bu
             row += " \x1b[0m";
 
             const std::vector<Cell> cells =
-                expandLine(lines[static_cast<std::size_t>(index)], tokens);
+                expandLine(line.text, tokens, line.offset, selStart, selEnd, highlightQuery);
             appendCellRange(row, cells, colScroll, contentCols);
             screen[static_cast<std::size_t>(index - scroll)] = std::move(row);
         }
@@ -295,6 +337,10 @@ void render(TerminalSession& term, ScreenRenderer& renderer, const GapBuffer& bu
         }
         left += "   Ln " + std::to_string(cursorLineInt + 1) + ", Col " +
                 std::to_string(cursorDisplayCol + 1);
+        if (selStart < selEnd) {
+            left += "   Sel";
+        }
+        left += "   " + eolLabel;
     }
 
     const std::string right =
@@ -415,7 +461,7 @@ QuitChoice askQuit(TerminalSession& term, InputDecoder& decoder) {
 }
 
 bool saveBuffer(TerminalSession& term, InputDecoder& decoder, const GapBuffer& buffer,
-                std::string& filename, std::string& message) {
+                std::string& filename, const std::string& eol, std::string& message) {
     if (filename.empty()) {
         std::string entered;
         if (!readPrompt(term, decoder, "Save as: ", "", entered) || entered.empty()) {
@@ -424,7 +470,7 @@ bool saveBuffer(TerminalSession& term, InputDecoder& decoder, const GapBuffer& b
         }
         filename = entered;
     }
-    if (saveFile(filename, buffer)) {
+    if (fileio::save(filename, buffer.str(), eol)) {
         message = "Saved " + filename;
         return true;
     }
@@ -436,27 +482,40 @@ bool saveBuffer(TerminalSession& term, InputDecoder& decoder, const GapBuffer& b
 
 int main(int argc, char** argv) {
     try {
-        TerminalSession term;
-        InputDecoder decoder([&term](char* data, int maxBytes, int timeoutMs) {
-            return term.readInput(data, maxBytes, timeoutMs);
-        });
-
         GapBuffer buffer;
-        SyntaxHighlighter highlighter;
-        ScreenRenderer renderer;
-        UndoHistory history;
         std::string filename;
         std::string message;
-        std::string lastQuery;
+        std::string eol = "\r\n";
+
         if (argc > 1) {
             filename = argv[1];
-            if (!loadFile(filename, buffer)) {
+            const fileio::LoadedFile loaded = fileio::load(filename);
+            if (loaded.ok) {
+                eol = loaded.eol;
+                buffer.setText(loaded.text);
+            } else {
+                std::error_code ec;
+                if (std::filesystem::exists(filename, ec) && !ec) {
+                    std::fprintf(stderr, "Cannot open file: %s\n", filename.c_str());
+                    return 1;
+                }
                 buffer.setText("");
                 message = "New file: " + filename;
             }
         }
         std::string savedText = buffer.str();
 
+        TerminalSession term;
+        InputDecoder decoder([&term](char* data, int maxBytes, int timeoutMs) {
+            return term.readInput(data, maxBytes, timeoutMs);
+        });
+
+        SyntaxHighlighter highlighter;
+        ScreenRenderer renderer;
+        UndoHistory history;
+        std::string lastQuery;
+
+        const std::string eolLabel = (eol == "\r\n") ? "CRLF" : (eol == "\n") ? "LF" : "CR";
         const std::string localIp = getLocalIpAddress();
         const auto startTime = std::chrono::steady_clock::now();
         long long lastTickSecond = elapsedSeconds(startTime);
@@ -464,19 +523,82 @@ int main(int argc, char** argv) {
         bool modified = false;
         int scroll = 0;
         int colScroll = 0;
+        std::size_t anchor = buffer.cursor();
+
+        auto hasSelection = [&]() { return anchor != buffer.cursor(); };
+        auto deleteSelection = [&]() -> bool {
+            const std::size_t start = std::min(anchor, buffer.cursor());
+            const std::size_t end = std::max(anchor, buffer.cursor());
+            if (start == end) {
+                return false;
+            }
+            const bool erased = buffer.eraseRange(start, end);
+            buffer.moveTo(start);
+            anchor = start;
+            return erased;
+        };
 
         auto redraw = [&]() {
             render(term, renderer, buffer, filename, modified, scroll, colScroll, highlighter,
-                   message, localIp, startTime);
+                   message, localIp, startTime, anchor, lastQuery, eolLabel);
         };
         redraw();
 
         enum class EditRun { None, Insert, Backspace, Delete };
         EditRun run = EditRun::None;
         auto beginEdit = [&](EditRun kind) {
-            if (run != kind) {
+            if (run != kind || hasSelection()) {
                 history.record(buffer.str(), buffer.cursor());
-                run = kind;
+            }
+            run = kind;
+        };
+        auto prepareMove = [&](bool shift) {
+            run = EditRun::None;
+            if (shift && !hasSelection()) {
+                anchor = buffer.cursor();
+            }
+        };
+        auto finishMove = [&](bool shift) {
+            if (!shift) {
+                anchor = buffer.cursor();
+            }
+        };
+        auto doFind = [&](bool forward) {
+            run = EditRun::None;
+            if (lastQuery.empty()) {
+                message = "No previous search";
+                return;
+            }
+            const std::string text = buffer.str();
+            if (forward) {
+                std::size_t start = buffer.cursor();
+                if (start < text.size() && text.compare(start, lastQuery.size(), lastQuery) == 0) {
+                    ++start;
+                }
+                std::size_t found = 0;
+                if (search::next(text, lastQuery, start, found)) {
+                    buffer.moveTo(found);
+                    anchor = buffer.cursor();
+                    message = "Found: " + lastQuery;
+                } else {
+                    message = "Not found: " + lastQuery;
+                }
+            } else {
+                const std::size_t cursor = buffer.cursor();
+                std::size_t found = std::string::npos;
+                if (cursor > 0) {
+                    found = text.rfind(lastQuery, cursor - 1);
+                }
+                if (found == std::string::npos && !text.empty()) {
+                    found = text.rfind(lastQuery);
+                }
+                if (found != std::string::npos) {
+                    buffer.moveTo(found);
+                    anchor = buffer.cursor();
+                    message = "Found: " + lastQuery;
+                } else {
+                    message = "Not found: " + lastQuery;
+                }
             }
         };
 
@@ -495,6 +617,7 @@ int main(int argc, char** argv) {
             }
 
             message.clear();
+            const bool shift = event.shift;
 
             if (event.type == KeyType::Quit) {
                 bool quit = true;
@@ -503,7 +626,7 @@ int main(int argc, char** argv) {
                     if (choice == QuitChoice::Cancel) {
                         quit = false;
                     } else if (choice == QuitChoice::Save) {
-                        if (saveBuffer(term, decoder, buffer, filename, message)) {
+                        if (saveBuffer(term, decoder, buffer, filename, eol, message)) {
                             savedText = buffer.str();
                             modified = false;
                         } else {
@@ -523,67 +646,89 @@ int main(int argc, char** argv) {
             switch (event.type) {
                 case KeyType::Character:
                     beginEdit(EditRun::Insert);
+                    deleteSelection();
                     buffer.insertCodepoint(event.character);
+                    anchor = buffer.cursor();
                     modified = true;
                     break;
                 case KeyType::Enter:
                     beginEdit(EditRun::Insert);
+                    deleteSelection();
                     buffer.insert('\n');
+                    anchor = buffer.cursor();
                     modified = true;
                     break;
                 case KeyType::Tab:
                     beginEdit(EditRun::Insert);
+                    deleteSelection();
                     buffer.insert('\t');
+                    anchor = buffer.cursor();
                     modified = true;
                     break;
                 case KeyType::Backspace:
-                    if (buffer.cursor() > 0) {
+                    if (hasSelection()) {
+                        beginEdit(EditRun::Backspace);
+                        deleteSelection();
+                        modified = true;
+                    } else if (buffer.cursor() > 0) {
                         beginEdit(EditRun::Backspace);
                         buffer.backspaceCodepoint();
+                        anchor = buffer.cursor();
                         modified = true;
                     } else {
                         run = EditRun::None;
                     }
                     break;
                 case KeyType::Delete:
-                    if (buffer.cursor() < buffer.size()) {
+                    if (hasSelection()) {
+                        beginEdit(EditRun::Delete);
+                        deleteSelection();
+                        modified = true;
+                    } else if (buffer.cursor() < buffer.size()) {
                         beginEdit(EditRun::Delete);
                         buffer.eraseCodepoint();
+                        anchor = buffer.cursor();
                         modified = true;
                     } else {
                         run = EditRun::None;
                     }
                     break;
                 case KeyType::ArrowLeft:
-                    run = EditRun::None;
+                    prepareMove(shift);
                     buffer.moveLeftCodepoint();
+                    finishMove(shift);
                     break;
                 case KeyType::ArrowRight:
-                    run = EditRun::None;
+                    prepareMove(shift);
                     buffer.moveRightCodepoint();
+                    finishMove(shift);
                     break;
                 case KeyType::ArrowUp:
-                    run = EditRun::None;
+                    prepareMove(shift);
                     buffer.moveUp();
+                    finishMove(shift);
                     break;
                 case KeyType::ArrowDown:
-                    run = EditRun::None;
+                    prepareMove(shift);
                     buffer.moveDown();
+                    finishMove(shift);
                     break;
                 case KeyType::Home:
-                    run = EditRun::None;
+                    prepareMove(shift);
                     buffer.moveHome();
+                    finishMove(shift);
                     break;
                 case KeyType::End:
-                    run = EditRun::None;
+                    prepareMove(shift);
                     buffer.moveEnd();
+                    finishMove(shift);
                     break;
                 case KeyType::PageUp:
                 case KeyType::PageDown: {
-                    run = EditRun::None;
+                    prepareMove(shift);
                     const auto [rows, cols] = term.getWindowSize();
                     (void)cols;
-                    int pageRows = std::max(1, rows - 2);
+                    const int pageRows = std::max(1, rows - 2);
                     for (int i = 0; i < pageRows; ++i) {
                         const bool moved = (event.type == KeyType::PageUp) ? buffer.moveUp()
                                                                            : buffer.moveDown();
@@ -591,11 +736,65 @@ int main(int argc, char** argv) {
                             break;
                         }
                     }
+                    finishMove(shift);
+                    break;
+                }
+                case KeyType::SelectAll:
+                    run = EditRun::None;
+                    anchor = 0;
+                    buffer.moveTo(buffer.size());
+                    message = "Selected all";
+                    break;
+                case KeyType::Copy: {
+                    run = EditRun::None;
+                    if (!hasSelection()) {
+                        message = "Nothing selected";
+                        break;
+                    }
+                    const std::size_t start = std::min(anchor, buffer.cursor());
+                    const std::size_t end = std::max(anchor, buffer.cursor());
+                    const std::string text = buffer.str().substr(start, end - start);
+                    message = clipboard::setText(text) ? "Copied" : "Copy failed";
+                    break;
+                }
+                case KeyType::Cut: {
+                    run = EditRun::None;
+                    if (!hasSelection()) {
+                        message = "Nothing selected";
+                        break;
+                    }
+                    const std::size_t start = std::min(anchor, buffer.cursor());
+                    const std::size_t end = std::max(anchor, buffer.cursor());
+                    const std::string text = buffer.str().substr(start, end - start);
+                    if (!clipboard::setText(text)) {
+                        message = "Cut failed";
+                        break;
+                    }
+                    history.record(buffer.str(), buffer.cursor());
+                    deleteSelection();
+                    run = EditRun::None;
+                    modified = true;
+                    message = "Cut";
+                    break;
+                }
+                case KeyType::Paste: {
+                    run = EditRun::None;
+                    const std::string clip = lineending::normalize(clipboard::getText());
+                    if (clip.empty()) {
+                        message = "Clipboard empty";
+                        break;
+                    }
+                    history.record(buffer.str(), buffer.cursor());
+                    deleteSelection();
+                    buffer.insert(clip);
+                    anchor = buffer.cursor();
+                    modified = true;
+                    message = "Pasted";
                     break;
                 }
                 case KeyType::Save:
                     run = EditRun::None;
-                    if (saveBuffer(term, decoder, buffer, filename, message)) {
+                    if (saveBuffer(term, decoder, buffer, filename, eol, message)) {
                         savedText = buffer.str();
                         modified = false;
                     }
@@ -607,7 +806,8 @@ int main(int argc, char** argv) {
                     if (!readPrompt(term, decoder, "Find: ", lastQuery, query)) {
                         message = "Search cancelled";
                     } else if (query.empty()) {
-                        message = "Search: empty query";
+                        lastQuery.clear();
+                        message = "Search cleared";
                     } else {
                         lastQuery = query;
                         const std::string text = buffer.str();
@@ -619,9 +819,59 @@ int main(int argc, char** argv) {
                         std::size_t found = 0;
                         if (search::next(text, query, start, found)) {
                             buffer.moveTo(found);
+                            anchor = buffer.cursor();
                             message = "Found: " + query;
                         } else {
                             message = "Not found: " + query;
+                        }
+                    }
+                    renderer.invalidate();
+                    break;
+                }
+                case KeyType::FindNext:
+                    doFind(true);
+                    break;
+                case KeyType::FindPrev:
+                    doFind(false);
+                    break;
+                case KeyType::GoToLine: {
+                    run = EditRun::None;
+                    std::string entered;
+                    if (!readPrompt(term, decoder, "Go to line: ", "", entered) ||
+                        entered.empty()) {
+                        message = "Go to line cancelled";
+                    } else {
+                        long line = 0;
+                        bool valid = true;
+                        for (char c : entered) {
+                            if (c < '0' || c > '9') {
+                                valid = false;
+                                break;
+                            }
+                            line = line * 10 + (c - '0');
+                            if (line > 1000000000) {
+                                valid = false;
+                                break;
+                            }
+                        }
+                        if (!valid || line < 1) {
+                            message = "Invalid line: " + entered;
+                        } else {
+                            const std::string text = buffer.str();
+                            std::size_t offset = 0;
+                            long current = 1;
+                            while (current < line) {
+                                const std::size_t next = text.find('\n', offset);
+                                if (next == std::string::npos) {
+                                    offset = text.size();
+                                    break;
+                                }
+                                offset = next + 1;
+                                ++current;
+                            }
+                            buffer.moveTo(offset);
+                            anchor = buffer.cursor();
+                            message = "Line " + entered;
                         }
                     }
                     renderer.invalidate();
@@ -634,6 +884,7 @@ int main(int argc, char** argv) {
                             history.undo(UndoHistory::Snapshot{buffer.str(), buffer.cursor()});
                         buffer.setText(snapshot.text);
                         buffer.moveTo(snapshot.cursor);
+                        anchor = buffer.cursor();
                         modified = (buffer.str() != savedText);
                         message = "Undo";
                     } else {
@@ -647,6 +898,7 @@ int main(int argc, char** argv) {
                             history.redo(UndoHistory::Snapshot{buffer.str(), buffer.cursor()});
                         buffer.setText(snapshot.text);
                         buffer.moveTo(snapshot.cursor);
+                        anchor = buffer.cursor();
                         modified = (buffer.str() != savedText);
                         message = "Redo";
                     } else {
