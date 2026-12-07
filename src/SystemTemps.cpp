@@ -14,6 +14,7 @@
 #include <cctype>
 #include <mutex>
 #include <string>
+#include <vector>
 
 struct SystemTemps::State {
     mutable std::mutex mutex;
@@ -130,18 +131,44 @@ std::string queryCpu() {
         "-ErrorAction Stop;"
         "$v=@($c.CounterSamples|Where-Object{$_.CookedValue -gt 250 -and "
         "$_.CookedValue -lt 400}|Select-Object -ExpandProperty CookedValue)}catch{};"
-        "if($v){[math]::Round((($v|Measure-Object -Average).Average)-273.15)}"
+        "if($v){[math]::Round((($v|Measure-Object -Maximum).Maximum)-273.15)}"
         "else{$t=(Get-CimInstance -Namespace 'root/wmi' -ClassName "
         "MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue|"
         "Select-Object -ExpandProperty CurrentTemperature);"
-        "if($t){[math]::Round((($t|Measure-Object -Average).Average/10)-273.15)}}\"";
+        "if($t){[math]::Round((($t|Measure-Object -Maximum).Maximum/10)-273.15)}}\"";
     return parseTemperature(runHidden(command));
 }
 
 std::string queryGpu() {
-    const std::string command =
-        "nvidia-smi.exe --query-gpu=temperature.gpu --format=csv,noheader,nounits";
-    return parseTemperature(runHidden(command));
+    std::vector<std::string> commands;
+
+    char systemDir[MAX_PATH] = {};
+    const UINT systemLen = GetSystemDirectoryA(systemDir, MAX_PATH);
+    if (systemLen > 0 && systemLen < MAX_PATH) {
+        commands.push_back("\"" + std::string(systemDir) +
+                           "\\nvidia-smi.exe\" --query-gpu=temperature.gpu "
+                           "--format=csv,noheader,nounits");
+    }
+
+    char programFiles[MAX_PATH] = {};
+    const DWORD programLen =
+        GetEnvironmentVariableA("ProgramFiles", programFiles, MAX_PATH);
+    if (programLen > 0 && programLen < MAX_PATH) {
+        commands.push_back("\"" + std::string(programFiles) +
+                           "\\NVIDIA Corporation\\NVSMI\\nvidia-smi.exe\" "
+                           "--query-gpu=temperature.gpu --format=csv,noheader,nounits");
+    }
+
+    commands.push_back(
+        "nvidia-smi.exe --query-gpu=temperature.gpu --format=csv,noheader,nounits");
+
+    for (const std::string& command : commands) {
+        const std::string value = parseTemperature(runHidden(command));
+        if (!value.empty()) {
+            return value;
+        }
+    }
+    return {};
 }
 
 }  // namespace
