@@ -275,7 +275,11 @@ void render(TerminalSession& term, ScreenRenderer& renderer, const GapBuffer& bu
     const std::string_view cursorLineText =
         (cursorLine < lines.size()) ? std::string_view(lines[cursorLine].text)
                                     : std::string_view();
-    const int cursorDisplayCol = displayWidth(cursorLineText);
+    std::size_t cursorByteCol = lineColumn.second;
+    if (cursorByteCol > cursorLineText.size()) {
+        cursorByteCol = cursorLineText.size();
+    }
+    const int cursorDisplayCol = displayWidth(cursorLineText.substr(0, cursorByteCol));
     const int cursorLineInt = static_cast<int>(cursorLine);
 
     const int margin = std::min(kScrollMargin, (viewRows - 1) / 2);
