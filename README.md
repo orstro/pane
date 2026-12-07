@@ -1,5 +1,7 @@
 # pane
 
+<p align="center"><img src="assets/logo.png" alt="pane logo" width="420"></p>
+
 A minimalist terminal text editor for Windows built in modern C++20 with no runtime DLL dependencies.
 
 > **Project Status:** **Milestones 1–7 complete** — Raw VT escape sequences become typed key events, text lives in a gap buffer, files open/edit/save (`Ctrl+S` / `Ctrl+Q`), C++ is syntax-highlighted with ANSI RGB colors, and the editor has a diff-based flicker-free renderer, a scrolling viewport with page keys, search with match highlighting (`Ctrl+F`, `F3` / `Shift+F3`), undo/redo (`Ctrl+Z` / `Ctrl+Y`), selection with clipboard copy/cut/paste, go-to-line (`Ctrl+G`), web search in the default browser (`F10`), atomic saves that preserve CRLF/LF/CR line endings, and a live status bar with CPU/GPU temperatures, elapsed coding time, and the local IPv4 address.
@@ -47,6 +49,8 @@ pane separates platform-specific Windows console handling from core text manipul
 
 ```text
 pane/
+├── assets/
+│   └── logo.png              # Project logo
 ├── include/
 │   ├── TerminalSession.hpp   # RAII Win32 console mode & I/O interface
 │   ├── KeyEvent.hpp          # Strongly-typed key event model
@@ -79,6 +83,7 @@ pane/
 │   ├── TempHelper.cpp        # Elevated MSR reader + shared-memory client
 │   ├── NetworkInfo.cpp       # GetAdaptersAddresses IPv4 discovery
 │   └── main.cpp              # Editing loop, prompts, search, undo, rendering
+├── resources/                # pane.rc + multi-size pane.ico (exe icon)
 ├── third_party/pawnio/       # Bundled PawnIOSetup.exe + IntelMSR.bin + notices
 ├── install.ps1               # One-step Windows installer (adds pane to PATH)
 ├── Makefile                  # MinGW-w64 cross-compilation & Desktop deploy
