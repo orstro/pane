@@ -1,5 +1,7 @@
 #include "SystemTemps.hpp"
 
+#include "TempHelper.hpp"
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -16,6 +18,8 @@
 #include <cmath>
 #include <condition_variable>
 #include <cctype>
+#include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -42,8 +46,6 @@ std::string trim(const std::string& text) {
     return text.substr(begin, end - begin);
 }
 
-// Returns the first line that is a plain integer (e.g. "61"), ignoring any
-// diagnostic lines a tool may print.
 std::string parseTemperature(const std::string& text) {
     std::size_t pos = 0;
     while (pos < text.size()) {
@@ -67,6 +69,12 @@ std::string parseTemperature(const std::string& text) {
         }
     }
     return {};
+}
+
+std::string formatCelsius(double celsius) {
+    char buffer[16];
+    std::snprintf(buffer, sizeof(buffer), "%.1f", celsius);
+    return buffer;
 }
 
 std::string runHidden(const std::string& command) {
@@ -127,8 +135,23 @@ std::string runHidden(const std::string& command) {
     return output;
 }
 
-// Fast CPU sampler backed by the PDH counter API (no child processes). It
-// reports the hottest valid thermal zone, since some zones are dummies.
+bool looksLikeCpu(const char* name) {
+    if (name == nullptr) {
+        return false;
+    }
+    std::string lower(name);
+    for (char& c : lower) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return lower.find("cpu") != std::string::npos ||
+           lower.find("proc") != std::string::npos;
+}
+
+// Fast CPU sampler backed by the PDH counter API (no child processes).
+// Prefers the tenths-of-Kelvin "High Precision Temperature" counter, picks a
+// CPU-named thermal zone when the firmware exposes one, otherwise the hottest
+// plausible zone. Some ACPI zones are dummies (absolute zero or fixed values),
+// which the plausibility filter and "hottest" fallback discard.
 class CpuSampler {
 public:
     CpuSampler() {
@@ -136,10 +159,20 @@ public:
             query_ = nullptr;
             return;
         }
-        if (PdhAddEnglishCounterA(query_, "\\Thermal Zone Information(*)\\Temperature", 0,
-                                  &counter_) != ERROR_SUCCESS) {
+        if (PdhAddEnglishCounterA(query_,
+                                  "\\Thermal Zone Information(*)\\High Precision Temperature", 0,
+                                  &counter_) == ERROR_SUCCESS) {
+            tenthsKelvin_ = true;
+        } else if (PdhAddEnglishCounterA(query_,
+                                         "\\Thermal Zone Information(*)\\Temperature", 0,
+                                         &counter_) == ERROR_SUCCESS) {
+            tenthsKelvin_ = false;
+        } else {
             PdhCloseQuery(query_);
             query_ = nullptr;
+        }
+        if (query_ != nullptr) {
+            PdhCollectQueryData(query_);  // prime
         }
     }
 
@@ -154,12 +187,15 @@ public:
 
     bool valid() const { return query_ != nullptr; }
 
-    std::string read() {
+    bool read(double& celsius) {
+        if (pawnClient_.read(celsius)) {
+            return true;
+        }
         if (query_ == nullptr) {
-            return {};
+            return false;
         }
         if (PdhCollectQueryData(query_) != ERROR_SUCCESS) {
-            return {};
+            return false;
         }
 
         DWORD size = 0;
@@ -167,49 +203,193 @@ public:
         PDH_STATUS status = PdhGetFormattedCounterArrayA(counter_, PDH_FMT_DOUBLE, &size, &count,
                                                          nullptr);
         if (static_cast<DWORD>(status) != PDH_MORE_DATA || size == 0) {
-            return {};
+            return false;
         }
         buffer_.resize(size);
         auto* items = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_A*>(buffer_.data());
         status = PdhGetFormattedCounterArrayA(counter_, PDH_FMT_DOUBLE, &size, &count, items);
         if (status != ERROR_SUCCESS || count == 0) {
-            return {};
+            return false;
         }
 
+        bool found = false;
+        bool cpuFound = false;
         double hottest = 0.0;
+        double cpuTemp = 0.0;
         for (DWORD i = 0; i < count; ++i) {
             if (items[i].FmtValue.CStatus != ERROR_SUCCESS) {
                 continue;
             }
             const double value = items[i].FmtValue.doubleValue;
-            if (value > 250.0 && value < 400.0 && value > hottest) {
-                hottest = value;
+            const double kelvin = tenthsKelvin_ ? value / 10.0 : value;
+            const double zoneCelsius = kelvin - 273.15;
+            if (zoneCelsius < -40.0 || zoneCelsius > 150.0) {
+                continue;  // sentinel / unpopulated zone
+            }
+            found = true;
+            if (zoneCelsius > hottest) {
+                hottest = zoneCelsius;
+            }
+            if (looksLikeCpu(items[i].szName)) {
+                if (!cpuFound || zoneCelsius > cpuTemp) {
+                    cpuTemp = zoneCelsius;
+                    cpuFound = true;
+                }
             }
         }
-        if (hottest <= 0.0) {
-            return {};
+
+        if (cpuFound) {
+            celsius = cpuTemp;
+            return true;
         }
-        return std::to_string(static_cast<int>(std::lround(hottest - 273.15)));
+        if (found) {
+            celsius = hottest;
+            return true;
+        }
+        return false;
     }
 
 private:
+    temphelper::Client pawnClient_;
     PDH_HQUERY query_ = nullptr;
     PDH_HCOUNTER counter_ = nullptr;
+    bool tenthsKelvin_ = true;
     std::vector<unsigned char> buffer_;
 };
 
-// Slow fallback used only if the PDH counter is unavailable.
+// Slow CPU fallback used only if the PDH thermal counter is unavailable.
 std::string queryCpuFallback() {
     const std::string command =
         "powershell.exe -NoProfile -NonInteractive -Command "
-        "\"$t=(Get-CimInstance -Namespace 'root/wmi' -ClassName "
+        "\"try{$c=Get-Counter -Counter '\\Thermal Zone Information(*)\\High Precision "
+        "Temperature' -ErrorAction Stop;"
+        "$v=@($c.CounterSamples|Where-Object{$_.CookedValue -gt 2300 -and "
+        "$_.CookedValue -lt 4300}|Select-Object -ExpandProperty CookedValue);"
+        "if($v){[math]::Round((($v|Measure-Object -Maximum).Maximum/10)-273.15,0)}}catch{};"
+        "if(-not $v){$t=(Get-CimInstance -Namespace 'root/wmi' -ClassName "
         "MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue|"
         "Select-Object -ExpandProperty CurrentTemperature);"
-        "if($t){[math]::Round((($t|Measure-Object -Maximum).Maximum/10)-273.15)}\"";
+        "if($t){[math]::Round((($t|Measure-Object -Maximum).Maximum/10)-273.15,0)}}\"";
     return parseTemperature(runHidden(command));
 }
 
-std::string queryGpu() {
+template <typename Fn>
+Fn loadSymbol(HMODULE module, const char* name) {
+    FARPROC proc = GetProcAddress(module, name);
+    Fn fn = nullptr;
+    static_assert(sizeof(fn) == sizeof(proc), "function pointer size mismatch");
+    std::memcpy(&fn, &proc, sizeof(fn));
+    return fn;
+}
+
+struct nvmlDevice_st;
+using nvmlDevice_t = nvmlDevice_st*;
+
+// Reads the GPU temperature through NVIDIA's NVML DLL when present, so the
+// per-second refresh does not spawn a process.
+class GpuSampler {
+public:
+    GpuSampler() {
+        module_ = LoadLibraryA("nvml.dll");
+        if (module_ == nullptr) {
+            char systemDir[MAX_PATH] = {};
+            if (GetSystemDirectoryA(systemDir, MAX_PATH) > 0) {
+                module_ = LoadLibraryA((std::string(systemDir) + "\\nvml.dll").c_str());
+            }
+        }
+        if (module_ == nullptr) {
+            return;
+        }
+
+        init_ = loadSymbol<InitFn>(module_, "nvmlInit_v2");
+        if (init_ == nullptr) {
+            init_ = loadSymbol<InitFn>(module_, "nvmlInit");
+        }
+        shutdown_ = loadSymbol<ShutdownFn>(module_, "nvmlShutdown");
+        count_ = loadSymbol<CountFn>(module_, "nvmlDeviceGetCount_v2");
+        if (count_ == nullptr) {
+            count_ = loadSymbol<CountFn>(module_, "nvmlDeviceGetCount");
+        }
+        handle_ = loadSymbol<HandleFn>(module_, "nvmlDeviceGetHandleByIndex_v2");
+        if (handle_ == nullptr) {
+            handle_ = loadSymbol<HandleFn>(module_, "nvmlDeviceGetHandleByIndex");
+        }
+        temperature_ = loadSymbol<TemperatureFn>(module_, "nvmlDeviceGetTemperature");
+
+        if (init_ == nullptr || count_ == nullptr || handle_ == nullptr ||
+            temperature_ == nullptr || init_() != 0) {
+            release();
+            return;
+        }
+        initialized_ = true;
+    }
+
+    ~GpuSampler() { release(); }
+
+    GpuSampler(const GpuSampler&) = delete;
+    GpuSampler& operator=(const GpuSampler&) = delete;
+
+    bool valid() const { return initialized_; }
+
+    bool read(unsigned int& celsius) {
+        if (!initialized_) {
+            return false;
+        }
+        unsigned int deviceCount = 0;
+        if (count_(&deviceCount) != 0 || deviceCount == 0) {
+            return false;
+        }
+        bool found = false;
+        unsigned int hottest = 0;
+        for (unsigned int i = 0; i < deviceCount; ++i) {
+            nvmlDevice_t device = nullptr;
+            if (handle_(i, &device) != 0 || device == nullptr) {
+                continue;
+            }
+            unsigned int value = 0;
+            // 0 == NVML_TEMPERATURE_GPU
+            if (temperature_(device, 0, &value) != 0) {
+                continue;
+            }
+            if (value < 150 && (!found || value > hottest)) {
+                hottest = value;
+                found = true;
+            }
+        }
+        if (found) {
+            celsius = hottest;
+        }
+        return found;
+    }
+
+private:
+    using InitFn = int (*)();
+    using ShutdownFn = int (*)();
+    using CountFn = int (*)(unsigned int*);
+    using HandleFn = int (*)(unsigned int, nvmlDevice_t*);
+    using TemperatureFn = int (*)(nvmlDevice_t, int, unsigned int*);
+
+    void release() {
+        if (initialized_ && shutdown_ != nullptr) {
+            shutdown_();
+        }
+        initialized_ = false;
+        if (module_ != nullptr) {
+            FreeLibrary(module_);
+            module_ = nullptr;
+        }
+    }
+
+    HMODULE module_ = nullptr;
+    InitFn init_ = nullptr;
+    ShutdownFn shutdown_ = nullptr;
+    CountFn count_ = nullptr;
+    HandleFn handle_ = nullptr;
+    TemperatureFn temperature_ = nullptr;
+    bool initialized_ = false;
+};
+
+std::string queryGpuFallback() {
     std::string commands[3];
 
     char systemDir[MAX_PATH] = {};
@@ -271,22 +451,30 @@ std::string SystemTemps::status() const {
 
 void SystemTemps::worker(std::shared_ptr<State> state) {
     CpuSampler cpuSampler;
+    GpuSampler gpuSampler;
     std::string lastCpu;
     std::string lastGpu;
     unsigned long iteration = 0;
 
     for (;;) {
-        std::string cpu = cpuSampler.read();
-        if (cpu.empty() && !cpuSampler.valid() && (iteration % 10 == 0)) {
-            cpu = queryCpuFallback();
-        }
-        if (!cpu.empty()) {
-            lastCpu = cpu;
+        double cpuCelsius = 0.0;
+        if (cpuSampler.read(cpuCelsius)) {
+            lastCpu = formatCelsius(cpuCelsius);
+        } else if (!cpuSampler.valid() && (iteration % 10 == 0)) {
+            const std::string fallback = queryCpuFallback();
+            if (!fallback.empty()) {
+                lastCpu = fallback;
+            }
         }
 
-        const std::string gpu = queryGpu();
-        if (!gpu.empty()) {
-            lastGpu = gpu;
+        unsigned int gpuCelsius = 0;
+        if (gpuSampler.read(gpuCelsius)) {
+            lastGpu = formatCelsius(static_cast<double>(gpuCelsius));
+        } else if (!gpuSampler.valid() && (iteration % 5 == 0)) {
+            const std::string fallback = queryGpuFallback();
+            if (!fallback.empty()) {
+                lastGpu = fallback;
+            }
         }
 
         const std::string result =

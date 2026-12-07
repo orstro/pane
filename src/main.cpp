@@ -8,6 +8,7 @@
 #include "Search.hpp"
 #include "SyntaxHighlighter.hpp"
 #include "SystemTemps.hpp"
+#include "TempHelper.hpp"
 #include "TerminalSession.hpp"
 #include "UndoHistory.hpp"
 #include "Utf8.hpp"
@@ -16,6 +17,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -488,6 +490,9 @@ bool saveBuffer(TerminalSession& term, InputDecoder& decoder, const GapBuffer& b
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc >= 3 && std::string(argv[1]) == "--temps-helper") {
+        return temphelper::run(std::atoi(argv[2]));
+    }
     try {
         GapBuffer buffer;
         std::string filename;

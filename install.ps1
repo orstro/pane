@@ -14,6 +14,17 @@ New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
 $target = Join-Path $targetDir 'pane.exe'
 Copy-Item -LiteralPath $source -Destination $target -Force
 
+$pawnioDirs = @((Join-Path $PSScriptRoot 'third_party\pawnio'), $PSScriptRoot)
+foreach ($name in @('IntelMSR.bin', 'PawnIOSetup.exe')) {
+    foreach ($dir in $pawnioDirs) {
+        $asset = Join-Path $dir $name
+        if (Test-Path -LiteralPath $asset) {
+            Copy-Item -LiteralPath $asset -Destination (Join-Path $targetDir $name) -Force
+            break
+        }
+    }
+}
+
 Write-Host ""
 Write-Host "pane installed to: $target"
 Write-Host "This folder is already on your PATH."
