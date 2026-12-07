@@ -1,0 +1,33 @@
+#pragma once
+
+#include <cstdint>
+
+// Strongly-typed keyboard events produced by InputDecoder. This type is
+// platform agnostic so the rest of the editor never touches raw bytes.
+enum class KeyType {
+    Character,
+    Enter,
+    Tab,
+    Backspace,
+    Delete,
+    Escape,
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Insert,
+    Save,       // Ctrl+S
+    Quit,       // Ctrl+Q (or Ctrl+C)
+    Tick,       // timeout elapsed with no input (clock refresh)
+    Unknown,
+    EndOfInput
+};
+
+struct KeyEvent {
+    KeyType type = KeyType::Unknown;
+    char32_t character = 0;  // valid only when type == KeyType::Character
+};

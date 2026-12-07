@@ -1,0 +1,9 @@
+# Build artifacts
+*.o
+*.obj
+
+# Editor/OS noise
+*~
+*.swp
+.DS_Store
+Thumbs.db
