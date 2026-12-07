@@ -32,6 +32,7 @@ enum class KeyType {
     Cut,        // Ctrl+X
     Paste,      // Ctrl+V
     Quit,       // Ctrl+Q
+    WebSearch,  // F10
     Tick,       // timeout elapsed with no input (clock refresh)
     Unknown,
     EndOfInput

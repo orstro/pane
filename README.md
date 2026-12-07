@@ -2,7 +2,7 @@
 
 A minimalist, zero-dependency terminal text editor for Windows built in modern C++20.
 
-> **Project Status:** **Milestones 1–5 complete** — Raw VT escape sequences become typed key events, text lives in a gap buffer, files open/edit/save (`Ctrl+S` / `Ctrl+Q`), C++ is syntax-highlighted with ANSI RGB colors, and the editor has a diff-based flicker-free renderer, a scrolling viewport with page keys, search with match highlighting (`Ctrl+F`, `F3` / `Shift+F3`), undo/redo (`Ctrl+Z` / `Ctrl+Y`), selection with clipboard copy/cut/paste, go-to-line (`Ctrl+G`), atomic saves that preserve CRLF/LF/CR line endings, and a live status bar with elapsed coding time and the local IPv4 address.
+> **Project Status:** **Milestones 1–6 complete** — Raw VT escape sequences become typed key events, text lives in a gap buffer, files open/edit/save (`Ctrl+S` / `Ctrl+Q`), C++ is syntax-highlighted with ANSI RGB colors, and the editor has a diff-based flicker-free renderer, a scrolling viewport with page keys, search with match highlighting (`Ctrl+F`, `F3` / `Shift+F3`), undo/redo (`Ctrl+Z` / `Ctrl+Y`), selection with clipboard copy/cut/paste, go-to-line (`Ctrl+G`), web search in the default browser (`F10`), atomic saves that preserve CRLF/LF/CR line endings, and a live status bar with elapsed coding time and the local IPv4 address.
 
 ---
 
@@ -36,6 +36,8 @@ pane separates platform-specific Windows console handling from core text manipul
    - Loads normalize CRLF/CR to LF internally; saves are atomic (temp file + `MoveFileEx`) and re-serialize to the original CRLF/LF/CR convention.
 9. **`Clipboard` (Selection Copy/Paste)** *(Implemented)*
    - Selection-aware copy/cut/paste through the Win32 clipboard (`CF_UNICODETEXT`, with an ANSI fallback), UTF-8 in both directions.
+10. **`WebSearch` (Search in Browser)** *(Implemented)*
+    - `F10` prompts for a query (prefilled from the selection), percent-encodes it, and opens the system default browser via `ShellExecute` — handy for looking things up without leaving the terminal.
 
 ---
 
@@ -55,6 +57,7 @@ pane/
 │   ├── FileIO.hpp            # Load + atomic save interface
 │   ├── LineEndings.hpp       # CRLF/LF/CR detect, normalize, serialize
 │   ├── Clipboard.hpp         # Win32 clipboard UTF-8 bridge
+│   ├── WebSearch.hpp         # Query encoding + default-browser launch
 │   ├── NetworkInfo.hpp       # Local IPv4 address lookup
 │   └── Utf8.hpp              # UTF-8 encode/decode/width helpers
 ├── src/
@@ -65,6 +68,7 @@ pane/
 │   ├── ScreenRenderer.cpp    # Row-diff rendering + cursor placement
 │   ├── FileIO.cpp            # Normalized load + temp-file atomic save
 │   ├── Clipboard.cpp         # CF_UNICODETEXT read/write helpers
+│   ├── WebSearch.cpp         # ShellExecute search in default browser
 │   ├── NetworkInfo.cpp       # GetAdaptersAddresses IPv4 discovery
 │   └── main.cpp              # Editing loop, prompts, search, undo, rendering
 ├── install.ps1               # One-step Windows installer (adds pane to PATH)
@@ -135,6 +139,7 @@ make install
 | **`Ctrl+F`** | Find; reuses the previous query and highlights matches |
 | **`F3` / `Shift+F3`** | Find next / previous |
 | **`Ctrl+G`** | Go to a line number |
+| **`F10`** | Search the web for a query (or the selection) in your default browser |
 | **`Ctrl+Z` / `Ctrl+Y`** | Undo / redo (typing bursts group into one step) |
 | **`Ctrl+S`** | Save the current file (prompts for a name when new) |
 | **`Ctrl+Q`** | Quit; confirms if there are unsaved changes |
@@ -164,3 +169,4 @@ Usage: `pane [path\to\file]` from any directory — an existing file is loaded, 
 - [x] **Milestone 3:** Diff-based flicker-free `ScreenRenderer`, scrolling viewport with page keys, and status bar polish
 - [x] **Milestone 4:** Search (`Ctrl+F`) and snapshot undo/redo history (`Ctrl+Z` / `Ctrl+Y`)
 - [x] **Milestone 5:** Selection + clipboard (`Shift` movement, `Ctrl+A/C/X/V`), atomic saves with CRLF/LF/CR preservation, find-next/highlight (`F3` / `Shift+F3`), and go-to-line (`Ctrl+G`)
+- [x] **Milestone 6:** Web search from the editor (`F10`): prompt for a query (prefilled from the selection) and open the default browser

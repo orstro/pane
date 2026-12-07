@@ -10,6 +10,7 @@
 #include "TerminalSession.hpp"
 #include "UndoHistory.hpp"
 #include "Utf8.hpp"
+#include "WebSearch.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -838,6 +839,31 @@ int main(int argc, char** argv) {
                 case KeyType::FindPrev:
                     doFind(false);
                     break;
+                case KeyType::WebSearch: {
+                    run = EditRun::None;
+                    std::string initial;
+                    if (hasSelection()) {
+                        const std::size_t start = std::min(anchor, buffer.cursor());
+                        const std::size_t end = std::max(anchor, buffer.cursor());
+                        initial = buffer.str().substr(start, end - start);
+                        for (char& c : initial) {
+                            if (c == '\n' || c == '\r') {
+                                c = ' ';
+                            }
+                        }
+                    }
+                    std::string query;
+                    if (!readPrompt(term, decoder, "Search web: ", initial, query) ||
+                        query.empty()) {
+                        message = "Web search cancelled";
+                    } else if (websearch::open(query)) {
+                        message = "Searching the web: " + query;
+                    } else {
+                        message = "Could not open the browser";
+                    }
+                    renderer.invalidate();
+                    break;
+                }
                 case KeyType::GoToLine: {
                     run = EditRun::None;
                     std::string entered;
