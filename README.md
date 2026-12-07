@@ -157,6 +157,17 @@ Additional behavior:
 
 Usage: `pane [path\to\file]` from any directory — an existing file is loaded, and `Ctrl+S` writes it back (creating it if it did not exist).
 
+### Status bar at a glance
+
+| Element | Meaning |
+| :--- | :--- |
+| `filename *` | Current file; the `*` marks unsaved changes |
+| `Ln x, Col y` | 1-based cursor line and display column |
+| `Sel` | Shown while a selection is active |
+| `CRLF` / `LF` / `CR` | Line-ending convention that will be used on save |
+| `TIME hh:mm:ss` | Elapsed editing time this session |
+| `IP a.b.c.d` | Machine's primary local IPv4 address |
+
 ---
 
 ## Roadmap
@@ -170,3 +181,17 @@ Usage: `pane [path\to\file]` from any directory — an existing file is loaded, 
 - [x] **Milestone 4:** Search (`Ctrl+F`) and snapshot undo/redo history (`Ctrl+Z` / `Ctrl+Y`)
 - [x] **Milestone 5:** Selection + clipboard (`Shift` movement, `Ctrl+A/C/X/V`), atomic saves with CRLF/LF/CR preservation, find-next/highlight (`F3` / `Shift+F3`), and go-to-line (`Ctrl+G`)
 - [x] **Milestone 6:** Web search from the editor (`F10`): prompt for a query (prefilled from the selection) and open the default browser
+
+### Planned / ideas
+
+- [ ] Replace (`Ctrl+H`) with replace-one / replace-all and a match count
+- [ ] Line operations: duplicate (`Ctrl+D`), move up/down (`Alt+↑/↓`), delete line (`Ctrl+K`), toggle comment (`Ctrl+/`)
+- [ ] Word-wise motion (`Ctrl+←/→`, `Ctrl+Backspace/Delete`) and select word/line
+- [ ] Open (`Ctrl+O`), new (`Ctrl+N`), and reload from disk (`F5`); warn on external changes
+- [ ] Auto-indent on Enter and auto-close brackets/quotes
+- [ ] Mouse support: click to place cursor, drag-select, wheel scroll
+- [ ] `F1` help overlay listing shortcuts
+- [ ] `.panerc` settings (tab width, theme, status-bar toggle)
+- [ ] Per-extension syntax highlighting (Python, JS/TS, JSON, Markdown, …)
+- [ ] GitHub Actions cross-build/test and automated release packaging
+- [ ] Optional autosave and crash recovery buffer
