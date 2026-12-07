@@ -74,6 +74,8 @@ cd C:\some\project
 pane main.py
 ```
 
+Prefer a prebuilt binary? Download `pane.exe` and `install.ps1` from the [latest release](https://github.com/orstro/pane/releases/latest), place them in the same folder, and run the installer there.
+
 If `main.py` exists it opens it; if not, you get an empty buffer and `Ctrl+S` creates the file in the current directory. No install step or admin rights are required.
 
 ---
