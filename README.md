@@ -4,7 +4,7 @@
 
 A minimalist terminal text editor for Windows built in modern C++20 with no runtime DLL dependencies.
 
-> **Project Status:** **Milestones 1–7 complete** — Raw VT escape sequences become typed key events, text lives in a gap buffer, files open/edit/save (`Ctrl+S` / `Ctrl+Q`), C++ is syntax-highlighted with ANSI RGB colors, and the editor has a diff-based flicker-free renderer, a scrolling viewport with page keys, search with match highlighting (`Ctrl+F`, `F3` / `Shift+F3`), undo/redo (`Ctrl+Z` / `Ctrl+Y`), selection with clipboard copy/cut/paste, go-to-line (`Ctrl+G`), web search in the default browser (`F10`), atomic saves that preserve CRLF/LF/CR line endings, and a live status bar with CPU/GPU temperatures, elapsed coding time, and the local IPv4 address.
+> **Project Status:** **Milestones 1–7 complete** — Raw VT escape sequences become typed key events, text lives in a gap buffer, files open/edit/save (`Ctrl+S` / `Ctrl+Q`), C++ is syntax-highlighted with ANSI RGB colors, and the editor has a diff-based flicker-free renderer, a scrolling viewport with page keys, search with match highlighting (`Ctrl+F`, `F3` / `Shift+F3`), undo/redo (`Ctrl+Z` / `Ctrl+Y`), selection with clipboard copy/cut/paste, go-to-line (`Ctrl+G`), web search in the default browser (`F10`), atomic saves that preserve CRLF/LF/CR line endings, and a live status bar with CPU/GPU temperatures, elapsed coding time, local IPv4 address, and current outdoor weather.
 
 ---
 
@@ -42,6 +42,8 @@ pane separates platform-specific Windows console handling from core text manipul
     - `F10` prompts for a query (prefilled from the selection), percent-encodes it, and opens the system default browser via `ShellExecute` — handy for looking things up without leaving the terminal.
 11. **`SystemTemps` (Hardware Temperatures)** *(Implemented)*
     - A background thread refreshes once per second. CPU temperature is read from Intel DTS MSRs (`0x1A2` TjMax, `0x1B1` package, `0x19C` core) through the signed, HVCI-compatible [PawnIO](https://github.com/namazso/PawnIO) driver. Because PawnIO is Administrator-only, a normal `pane.exe` launches a short-lived elevated helper (`pane.exe --temps-helper <pid>`) once per session; the helper installs the bundled driver on first use, publishes readings over shared memory, and exits with the editor. The PDH thermal-zone counter and WMI remain as fallbacks for machines without PawnIO. GPU uses NVML directly when available, with `nvidia-smi` fallback. Shows `CPU nC  GPU nC` in the status bar and never blocks typing or quitting.
+12. **`Weather` (Outdoor Conditions)** *(Implemented)*
+    - A background thread resolves an approximate location from the public IP (`ipwho.is`, with `ipapi.co` as fallback), then queries [Open-Meteo](https://open-meteo.com/) for the current temperature and WMO weather code. Shows `WX nC CLEAR/CLOUD/RAIN/SNOW/...` in the status bar, refreshes every 10 minutes, retries failures after 2 minutes, and never blocks the editor. No API key or configuration is required.
 
 ---
 
@@ -67,6 +69,7 @@ pane/
 │   ├── SystemTemps.hpp       # Background CPU/GPU temperature monitor
 │   ├── PawnIO.hpp            # PawnIO device/module/MSR client
 │   ├── TempHelper.hpp        # Elevated helper + shared-memory temp client
+│   ├── Weather.hpp           # Background outdoor weather monitor
 │   ├── NetworkInfo.hpp       # Local IPv4 address lookup
 │   └── Utf8.hpp              # UTF-8 encode/decode/width helpers
 ├── src/
@@ -81,6 +84,7 @@ pane/
 │   ├── SystemTemps.cpp       # PDH/NVML samplers + helper-backed CPU temp
 │   ├── PawnIO.cpp            # Device open, module load, MSR read IOCTLs
 │   ├── TempHelper.cpp        # Elevated MSR reader + shared-memory client
+│   ├── Weather.cpp           # WinHTTP geolocation + Open-Meteo forecast
 │   ├── NetworkInfo.cpp       # GetAdaptersAddresses IPv4 discovery
 │   └── main.cpp              # Editing loop, prompts, search, undo, rendering
 ├── resources/                # pane.rc + multi-size pane.ico (exe icon)
@@ -163,8 +167,9 @@ Additional behavior:
 - Line numbers are shown in a gutter; long lines scroll horizontally, tabs expand to 4 spaces, and the viewport keeps a small scroll margin around the cursor.
 - UTF-8 text (e.g. `café`, CJK) is decoded, edited, and rendered as whole codepoints.
 - C++ source is syntax-highlighted automatically (keywords, types, strings, numbers, preprocessor directives, comments, and function calls).
-- The status bar shows the live session timer ("time wasted coding"), CPU/GPU temperatures in Celsius, and the machine's local IPv4 address on the right; it refreshes without flicker.
+- The status bar shows the live session timer ("time wasted coding"), CPU/GPU temperatures in Celsius, outdoor weather, and the machine's local IPv4 address on the right; it refreshes without flicker.
 - Temperatures are best-effort: CPU prefers PawnIO DTS MSRs via a one-time elevated helper (with the Windows thermal-zone counter and WMI as fallbacks), GPU uses NVML or `nvidia-smi`. Missing sensors simply show `--`; sampling runs on a background thread and never blocks the editor.
+- Weather is best-effort and keyless: pane sends your public IP to `ipwho.is` (or `ipapi.co`) for an approximate location, then asks Open-Meteo for current conditions. Results refresh every 10 minutes; `WX --` means unavailable. No coordinates or queries are stored locally.
 - Rendering is row-diffed: only changed lines are repainted, so the per-second clock update does not flicker.
 - Save, search, undo/redo, deletion, and clipboard results are reported in the status bar.
 - Saves are atomic (write to `.panetmp`, then replace) and preserve the file's original line endings; the current convention (`CRLF`/`LF`/`CR`) is shown in the status bar.
@@ -181,6 +186,7 @@ Usage: `pane [path\to\file]` from any directory — an existing file is loaded, 
 | `Sel` | Shown while a selection is active |
 | `CRLF` / `LF` / `CR` | Line-ending convention that will be used on save |
 | `CPU nC` / `GPU nC` | Current temperatures in Celsius (`--` when unavailable) |
+| `WX nC COND` | Current outdoor temperature + condition (`WX --` when unavailable) |
 | `TIME hh:mm:ss` | Elapsed editing time this session |
 | `IP a.b.c.d` | Machine's primary local IPv4 address |
 
@@ -198,6 +204,7 @@ Usage: `pane [path\to\file]` from any directory — an existing file is loaded, 
 - [x] **Milestone 5:** Selection + clipboard (`Shift` movement, `Ctrl+A/C/X/V`), atomic saves with CRLF/LF/CR preservation, find-next/highlight (`F3` / `Shift+F3`), and go-to-line (`Ctrl+G`)
 - [x] **Milestone 6:** Web search from the editor (`F10`): prompt for a query (prefilled from the selection) and open the default browser
 - [x] **Milestone 7:** Live CPU/GPU temperatures in the status bar via a non-blocking background monitor
+- [x] **Milestone 8:** Live outdoor weather in the status bar via keyless IP geolocation + Open-Meteo
 
 ### Planned / ideas
 

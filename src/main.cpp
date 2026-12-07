@@ -12,6 +12,7 @@
 #include "TerminalSession.hpp"
 #include "UndoHistory.hpp"
 #include "Utf8.hpp"
+#include "Weather.hpp"
 #include "WebSearch.hpp"
 
 #include <algorithm>
@@ -530,9 +531,10 @@ int main(int argc, char** argv) {
         const std::string eolLabel = (eol == "\r\n") ? "CRLF" : (eol == "\n") ? "LF" : "CR";
         const std::string localIp = getLocalIpAddress();
         SystemTemps temps;
+        Weather weather;
         const auto startTime = std::chrono::steady_clock::now();
         long long lastTickSecond = elapsedSeconds(startTime);
-        std::string lastTemps = temps.status();
+        std::string lastTemps = temps.status() + "   " + weather.status();
 
         bool modified = false;
         int scroll = 0;
@@ -554,7 +556,8 @@ int main(int argc, char** argv) {
 
         auto redraw = [&]() {
             render(term, renderer, buffer, filename, modified, scroll, colScroll, highlighter,
-                   message, localIp, startTime, anchor, lastQuery, eolLabel, temps.status());
+                   message, localIp, startTime, anchor, lastQuery, eolLabel,
+                   temps.status() + "   " + weather.status());
         };
         redraw();
 
@@ -623,7 +626,7 @@ int main(int argc, char** argv) {
             }
             if (event.type == KeyType::Tick) {
                 const long long second = elapsedSeconds(startTime);
-                const std::string nowTemps = temps.status();
+                const std::string nowTemps = temps.status() + "   " + weather.status();
                 if (second != lastTickSecond || nowTemps != lastTemps) {
                     lastTickSecond = second;
                     lastTemps = nowTemps;
