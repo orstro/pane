@@ -1,3 +1,4 @@
+#include "Cli.hpp"
 #include "Clipboard.hpp"
 #include "FileIO.hpp"
 #include "GapBuffer.hpp"
@@ -17,6 +18,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -388,6 +390,132 @@ void render(TerminalSession& term, ScreenRenderer& renderer, const GapBuffer& bu
                     ScreenRenderer::Frame{std::move(screen), screenRow, screenCol, true});
 }
 
+std::string fixed(double value, int precision) {
+    const double scale = std::pow(10.0, precision);
+    double rounded = std::round(value * scale) / scale;
+    if (rounded == 0.0) {
+        rounded = 0.0;
+    }
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "%.*f", precision, rounded);
+    return buffer;
+}
+
+std::string centered(const std::string& text, int width) {
+    if (width <= 0) {
+        return {};
+    }
+    if (static_cast<int>(text.size()) >= width) {
+        return text.substr(0, static_cast<std::size_t>(width));
+    }
+    const int left = (width - static_cast<int>(text.size())) / 2;
+    return std::string(static_cast<std::size_t>(left), ' ') + text +
+           std::string(static_cast<std::size_t>(width - static_cast<int>(text.size()) - left), ' ');
+}
+
+std::string fitted(std::string text, int cols) {
+    if (cols <= 0) {
+        return {};
+    }
+    if (static_cast<int>(text.size()) > cols) {
+        text.resize(static_cast<std::size_t>(cols));
+    } else {
+        text.append(static_cast<std::size_t>(cols - static_cast<int>(text.size())), ' ');
+    }
+    return text;
+}
+
+void renderWeatherPanel(TerminalSession& term, ScreenRenderer& renderer, const Weather& weather) {
+    auto [rows, cols] = term.getWindowSize();
+    if (rows < 2) {
+        rows = 2;
+    }
+    if (cols < 8) {
+        cols = 8;
+    }
+    const Weather::Snapshot snapshot = weather.snapshot();
+    std::vector<std::string> screen(static_cast<std::size_t>(rows));
+
+    std::string title = " WEATHER";
+    if (snapshot.valid) {
+        title += "  ";
+        if (!snapshot.city.empty()) {
+            title += snapshot.city;
+            if (!snapshot.country.empty()) {
+                title += ", " + snapshot.country;
+            }
+        } else {
+            title += "Location unknown";
+        }
+    } else {
+        title += "  updating...";
+    }
+    screen[0] = "\x1b[7m" + fitted(title, cols) + "\x1b[0m";
+
+    std::string footer = " F9/Esc close";
+    if (snapshot.valid && !snapshot.updated.empty()) {
+        footer += "   Updated " + snapshot.updated;
+    }
+    screen[static_cast<std::size_t>(rows - 1)] =
+        "\x1b[7m" + fitted(footer, cols) + "\x1b[0m";
+
+    std::vector<std::string> body;
+    if (!snapshot.valid) {
+        body.push_back(" Fetching current conditions, hourly forecast, and air quality...");
+        body.push_back(" Requires internet access; retries automatically.");
+    } else {
+        body.push_back(" " + fixed(snapshot.temperature, 0) + "C " + snapshot.condition +
+                       "   Feels like " + fixed(snapshot.apparent, 0) + "C");
+        body.push_back(" Humidity " + fixed(snapshot.humidity, 0) + "%   Wind " +
+                       fixed(snapshot.windSpeed, 0) + " km/h " + snapshot.windDirection +
+                       "   Precip " + fixed(snapshot.precipitation, 1) + " mm");
+        body.push_back(" Sunrise " + (snapshot.sunrise.empty() ? "--" : snapshot.sunrise) +
+                       "   Sunset " + (snapshot.sunset.empty() ? "--" : snapshot.sunset));
+
+        if (rows >= 12) {
+            body.push_back("");
+            body.push_back(" HOURLY FORECAST");
+            const int slotCount = std::min(
+                12, std::min(static_cast<int>(snapshot.hourly.size()), std::max(1, (cols - 1) / 7)));
+            if (slotCount == 0) {
+                body.push_back(" No hourly data");
+            } else {
+                auto addRow = [&](auto value) {
+                    std::string row = " ";
+                    for (int i = 0; i < slotCount; ++i) {
+                        row += centered(value(snapshot.hourly[static_cast<std::size_t>(i)]), 6) + " ";
+                    }
+                    body.push_back(row);
+                };
+                addRow([](const Weather::Hour& hour) { return hour.time; });
+                addRow([](const Weather::Hour& hour) { return fixed(hour.temperature, 0) + "C"; });
+                addRow([](const Weather::Hour& hour) {
+                    return fixed(hour.precipitation, 0) + "%";
+                });
+                addRow([](const Weather::Hour& hour) { return hour.condition; });
+            }
+        }
+
+        if (rows >= 15) {
+            body.push_back("");
+            if (snapshot.airValid) {
+                body.push_back(" Air quality: European AQI " + std::to_string(snapshot.airQuality) +
+                               " (" + snapshot.airLabel + ")   PM2.5 " +
+                               fixed(snapshot.pm25, 1) + " ug/m3");
+            } else {
+                body.push_back(" Air quality: unavailable");
+            }
+        }
+    }
+
+    const int bodyRows = rows - 2;
+    for (std::size_t i = 0; i < body.size() && static_cast<int>(i) < bodyRows; ++i) {
+        screen[i + 1] = fitted(body[i], cols);
+    }
+
+    renderer.render(term, ScreenRenderer::Frame{std::move(screen), 1, 1, false});
+}
+
 void drawPrompt(TerminalSession& term, const std::string& label, const std::string& value) {
     auto [rows, cols] = term.getWindowSize();
     if (rows < 1) {
@@ -494,6 +622,12 @@ int main(int argc, char** argv) {
     if (argc >= 3 && std::string(argv[1]) == "--temps-helper") {
         return temphelper::run(std::atoi(argv[2]));
     }
+    if (argc >= 2) {
+        const std::string first = argv[1];
+        if (cli::isCommand(first) || (!first.empty() && first[0] == '-')) {
+            return cli::run(argc, argv);
+        }
+    }
     try {
         GapBuffer buffer;
         std::string filename;
@@ -537,6 +671,7 @@ int main(int argc, char** argv) {
         std::string lastTemps = temps.status() + "   " + weather.status();
 
         bool modified = false;
+        bool weatherPanel = false;
         int scroll = 0;
         int colScroll = 0;
         std::size_t anchor = buffer.cursor();
@@ -555,6 +690,10 @@ int main(int argc, char** argv) {
         };
 
         auto redraw = [&]() {
+            if (weatherPanel) {
+                renderWeatherPanel(term, renderer, weather);
+                return;
+            }
             render(term, renderer, buffer, filename, modified, scroll, colScroll, highlighter,
                    message, localIp, startTime, anchor, lastQuery, eolLabel,
                    temps.status() + "   " + weather.status());
@@ -632,6 +771,13 @@ int main(int argc, char** argv) {
                     lastTemps = nowTemps;
                     redraw();
                 }
+                continue;
+            }
+
+            if (weatherPanel) {
+                weatherPanel = false;
+                renderer.invalidate();
+                redraw();
                 continue;
             }
 
@@ -852,6 +998,10 @@ int main(int argc, char** argv) {
                     break;
                 case KeyType::FindPrev:
                     doFind(false);
+                    break;
+                case KeyType::Weather:
+                    run = EditRun::None;
+                    weatherPanel = true;
                     break;
                 case KeyType::WebSearch: {
                     run = EditRun::None;

@@ -6,8 +6,8 @@ LIBS = -liphlpapi -lws2_32 -luser32 -lshell32 -lpdh -ladvapi32 -lwinhttp
 
 TARGET = pane.exe
 RES = resources/pane.res
-SRCS = src/main.cpp src/TerminalSession.cpp src/InputDecoder.cpp src/GapBuffer.cpp src/SyntaxHighlighter.cpp src/NetworkInfo.cpp src/ScreenRenderer.cpp src/FileIO.cpp src/Clipboard.cpp src/WebSearch.cpp src/SystemTemps.cpp src/PawnIO.cpp src/TempHelper.cpp src/Weather.cpp
-HEADERS = include/TerminalSession.hpp include/InputDecoder.hpp include/KeyEvent.hpp include/GapBuffer.hpp include/SyntaxHighlighter.hpp include/Utf8.hpp include/NetworkInfo.hpp include/ScreenRenderer.hpp include/Search.hpp include/UndoHistory.hpp include/FileIO.hpp include/LineEndings.hpp include/Clipboard.hpp include/WebSearch.hpp include/SystemTemps.hpp include/PawnIO.hpp include/TempHelper.hpp include/Weather.hpp
+SRCS = src/main.cpp src/TerminalSession.cpp src/InputDecoder.cpp src/GapBuffer.cpp src/SyntaxHighlighter.cpp src/NetworkInfo.cpp src/ScreenRenderer.cpp src/FileIO.cpp src/Clipboard.cpp src/WebSearch.cpp src/SystemTemps.cpp src/PawnIO.cpp src/TempHelper.cpp src/Weather.cpp src/Cli.cpp
+HEADERS = include/TerminalSession.hpp include/InputDecoder.hpp include/KeyEvent.hpp include/GapBuffer.hpp include/SyntaxHighlighter.hpp include/Utf8.hpp include/NetworkInfo.hpp include/ScreenRenderer.hpp include/Search.hpp include/UndoHistory.hpp include/FileIO.hpp include/LineEndings.hpp include/Clipboard.hpp include/WebSearch.hpp include/SystemTemps.hpp include/PawnIO.hpp include/TempHelper.hpp include/Weather.hpp include/Cli.hpp
 PAWNIO_DATA = third_party/pawnio/IntelMSR.bin third_party/pawnio/PawnIOSetup.exe
 
 WINUSER ?= $(shell cmd.exe /c "echo %USERNAME%" 2>/dev/null | tr -d '\r')

@@ -236,6 +236,8 @@ KeyEvent InputDecoder::decodeCSI() {
                     return {KeyType::PageDown, 0, shift};
                 case 13:
                     return {shift ? KeyType::FindPrev : KeyType::FindNext, 0, shift};
+                case 20:
+                    return {KeyType::Weather, 0};
                 case 21:
                     return {KeyType::WebSearch, 0};
                 default:
